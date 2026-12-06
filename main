@@ -1,0 +1,2887 @@
+-- ==========================================================
+-- AUTO HUNT V2
+-- ==========================================================
+-- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
+--        drop, deteksi pemain, whitelist). Logika berburunya sama.
+-- Baru di V2:
+--   * AREA      : SCAN AREA (tengah = posisi karakter, radius dari kolom), SHOW AREA (lingkaran
+--                 di tanah, hanya terlihat di layarmu). Hanya mob DI DALAM area yang diburu.
+--                 Target kabur keluar area = ditinggal. Karakter di luar area = jalan balik.
+--   * SAVE AREA : simpan banyak area bernama. "JADIKAN AREA AKUN INI" = tiap akun otomatis
+--                 memuat areanya sendiri saat script dijalankan.
+--   * SAFE AREA : istirahat kalau darah < X% (dan/atau tiap N detik). Selesaikan target dulu,
+--                 jalan kaki ke safe area, tunggu darah naik, jalan kaki kembali ke area.
+--                 Darah sangat kritis (< setengah batas) = tinggalkan pertarungan langsung.
+--   * PEMAIN    : zona pemain = radius area + margin (kolom). Whitelist tampil sebagai daftar.
+--   * MINIMIZE  : tombol _ , otomatis mengecil saat START, STOP = window penuh lagi.
+-- SEMUA perpindahan JALAN KAKI (tombol W + pathfinding). Tidak ada teleport.
+-- Tombol keyboard: 0 = start/stop | End = matikan script
+
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local VIM = game:GetService("VirtualInputManager")
+local UIS = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local FLAT = Vector3.new(1, 0, 1)
+
+-- Matikan versi lain kalau masih jalan (jangan jalan bareng)
+for _, stopName in ipairs({ "StopAutoHuntV2", "StopAutoHuntLite", "StopAutoHuntWarrior", "StopAutoHunt" }) do
+    if _G[stopName] then
+        pcall(_G[stopName])
+    end
+end
+
+-- ==========================================================
+-- PENGATURAN
+-- ==========================================================
+local CFG = {
+    -- Tombol skill
+    ATTACK_KEY = Enum.KeyCode.E,
+    BUFF_KEY = Enum.KeyCode.Two,
+    HOUND_DAMAGE_KEY = Enum.KeyCode.Three,   -- HOUND  : skill damage = 3
+    WARRIOR_DAMAGE_KEY = Enum.KeyCode.One,   -- WARRIOR: skill damage = 1
+    BUFF_ENABLED = true,
+    SWITCH_GAP = 0.25,
+    HOLD_TIME = 0.05,
+
+    -- Jarak & gerak
+    ATTACK_RANGE = 4,          -- HOUND: berhenti jalan & spam E di bawah jarak ini
+    CHASE_RANGE = 15,          -- HOUND: sudah berhenti = diam selama mob masih sedekat ini
+    WARRIOR_CENTER_ARRIVE = 3, -- WARRIOR: sampai titik tengah gerombolan
+    WARRIOR_CENTER_STAY = 8,
+    WARRIOR_SINGLE_ARRIVE = 5, -- WARRIOR: tinggal 1 mob
+    WARRIOR_SINGLE_STAY = 8,
+    WAYPOINT_REACHED = 3,
+    TURN_ANGLE = 40,
+    CHECK_GAP = 0.3,
+    REPATH_DISTANCE = 15,
+    EMPTY_WAIT = 2,
+    GROUP_EXTRA = 3,
+    NEAR_SLACK = 40,
+    AVOID_RADIUS = 40,         -- mob incar dekat mob "Hindari" tidak dipilih
+    OPTIONAL_RADIUS = 30,      -- mob "Opsional" dekat jalur = tekan E sambil jalan
+    SKIP_TIME = 60,            -- mob yang kelamaan dilewati selama ini
+
+    -- Pemain
+    PAUSE_ON_PLAYER = true,
+    PAUSE_RADIUS_NO_AREA = 200, -- zona pemain kalau area belum diset (dari karakter)
+    FLEE_TIME = 15,
+    FLEE_DISTANCE = 40,
+
+    -- Drop
+    DROP_MARK_RADIUS = 100,
+    PICKUP_DISTANCE = 5,
+    PICKUP_RETRY = 1,
+    PICKUP_MAX_TRY = 5,
+    MAX_DROP_MARKS = 10,
+    DROP_TEXT_SIZE = 20,
+
+    -- Area
+    AREA_OUT_SKIP = 15,        -- mob yang kabur keluar area dilewati selama ini (detik)
+    AREA_RETURN_RATIO = 0.7,   -- keluar area: jalan balik sampai sedalam ini (x radius) dari tengah
+    AREA_DROP_MARGIN = 15,     -- drop boleh diambil sampai sejauh ini di luar garis area
+
+    -- Perjalanan jalan kaki (safe area / balik ke area)
+    TRAVEL_MAX = 180,          -- batas waktu satu perjalanan (detik)
+    STUCK_TIME = 2,            -- tidak bergerak selama ini = dianggap nyangkut
+    STUCK_MOVE = 2,            -- (bergerak kurang dari sekian stud)
+    SAFE_ARRIVE = 4,           -- sampai di safe area kalau sedekat ini
+    EMERGENCY_FACTOR = 0.5,    -- darah < batas istirahat x ini = tinggalkan pertarungan
+
+    -- ===== Nilai kolom panel (disimpan per akun) =====
+    attackGap = 1,
+    huntTimeout = 10,
+    groupRadius = 30,
+    buffHold = 4,
+    buffInterval = 75,
+    areaRadius = 150,
+    restHp = 40,      -- istirahat kalau darah di bawah ini (%). 0 = mati
+    restFull = 95,    -- istirahat selesai kalau darah sudah segini (%)
+    restMin = 10,     -- minimal lama istirahat (detik)
+    restMax = 90,     -- maksimal lama istirahat (detik)
+    restEvery = 0,    -- juga istirahat tiap N detik (0 = mati)
+    playerMargin = 50,
+    approachTime = 20,
+    mobNearPlayer = 200,
+    dropWait = 10,
+    dropRadius = 50,
+
+    -- ===== Toggle panel (disimpan per akun) =====
+    singleTarget = false,
+    warriorMode = false,
+    avoidPlayerMobs = true,
+    collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
+}
+
+-- Mode awal tiap jenis mob ("target" = Incar, "avoid" = Hindari). Pilihan di MOB LIST disimpan.
+CFG.DEFAULT_MOB_MODES = {
+    PatchHound = "target",
+    BucketheadGoblin = "avoid",
+    CritterGoblin = "avoid",
+    KettleBeetle = "avoid",
+}
+
+-- Drop utama (cukup sebagian nama, spasi & huruf besar/kecil diabaikan)
+CFG.WATCH_DROPS = {
+    { keyword = "RustyGear", color = Color3.fromRGB(0, 230, 255), label = "Rusty Gear" },
+    { keyword = "ScrapMetal", color = Color3.fromRGB(255, 255, 255), label = "Scrap Metal" },
+    { keyword = "Book", color = Color3.fromRGB(255, 220, 80), label = "Book (semua)" },
+    { keyword = "Stocking", color = Color3.fromRGB(255, 70, 70), label = "Christmas Stocking" },
+}
+
+-- ==========================================================
+-- STATE
+-- ==========================================================
+local ST = {
+    active = false,
+    alive = true,
+    kills = 0,
+    picked = 0,
+    nextBuff = 0,
+    wHeld = false,
+    state = "idle",           -- idle / hunt / pause / rest
+    status = "Siap | tekan START atau 0",
+    nextOptionalHit = 0,
+    selectedDamageWarrior = nil,
+    lastToggle = 0,
+    lastRestAt = os.clock(),
+    forceRest = nil,
+    playerWarn = nil,
+}
+local conns = {}
+
+local function setStatus(text)
+    ST.status = text
+end
+
+-- ==========================================================
+-- FILE (simpan / muat JSON di folder executor)
+-- ==========================================================
+local FILE = {}
+function FILE.load(name)
+    local ok, data = pcall(function()
+        if isfile and readfile and isfile(name) then
+            return HttpService:JSONDecode(readfile(name))
+        end
+    end)
+    return ok and type(data) == "table" and data or nil
+end
+function FILE.save(name, data)
+    pcall(function()
+        if writefile then
+            writefile(name, HttpService:JSONEncode(data))
+        end
+    end)
+end
+
+-- Kolom & toggle panel, disimpan PER AKUN
+local SET = {
+    file = "auto_hunt_v2_settings_" .. player.UserId .. ".json",
+    boxes = {},
+    FIELDS = {
+        attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 },
+        areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
+        restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
+        playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
+        dropWait = { min = 0 }, dropRadius = { min = 5 },
+    },
+    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER" },
+}
+function SET.valid(key, value)
+    local rule = SET.FIELDS[key]
+    return value ~= nil and value >= rule.min and (not rule.max or value <= rule.max)
+end
+do
+    local saved = FILE.load(SET.file)
+    if saved then
+        for key in pairs(SET.FIELDS) do
+            local value = tonumber(saved[key])
+            if SET.valid(key, value) then
+                CFG[key] = value
+            end
+        end
+        for _, key in ipairs(SET.TOGGLES) do
+            if saved[key] ~= nil and type(saved[key]) == type(CFG[key]) then
+                CFG[key] = saved[key]
+            end
+        end
+        SET.savedArea = saved.area -- dimuat setelah AREA siap
+    end
+end
+function SET.save()
+    local data = {}
+    for key in pairs(SET.FIELDS) do
+        data[key] = CFG[key]
+    end
+    for _, key in ipairs(SET.TOGGLES) do
+        data[key] = CFG[key]
+    end
+    if SET.exportArea then
+        data.area = SET.exportArea()
+    end
+    FILE.save(SET.file, data)
+    if SET.onChange then
+        SET.onChange()
+    end
+end
+
+-- ==========================================================
+-- WHITELIST (file sama dengan versi Lite, jadi whitelist lama ikut terbawa)
+-- ==========================================================
+local WL = { file = "auto_hunt_whitelist.json", set = {} } -- set[UserId] = nama
+do
+    for id, name in pairs(FILE.load(WL.file) or {}) do
+        WL.set[tostring(id)] = tostring(name)
+    end
+end
+function WL.has(plr)
+    return WL.set[tostring(plr.UserId)] ~= nil
+end
+function WL.save()
+    FILE.save(WL.file, WL.set)
+end
+function WL.toggle(plr)
+    local id = tostring(plr.UserId)
+    WL.set[id] = not WL.set[id] and plr.Name or nil
+    WL.save()
+end
+function WL.remove(id)
+    WL.set[id] = nil
+    WL.save()
+end
+
+-- ==========================================================
+-- UI DASAR (dibuat dulu karena penanda drop / grup memakainya)
+-- ==========================================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoHuntV2UI"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = CoreGui
+
+-- ==========================================================
+-- KARAKTER, INPUT, KAMERA
+-- ==========================================================
+local C = {}
+function C.get()
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if root and humanoid and humanoid.Health > 0 then
+        return character, root, humanoid
+    end
+    return nil
+end
+
+-- Tunggu sekian detik; false kalau script di-STOP di tengah jalan
+function C.wait(seconds)
+    local elapsed = 0
+    while elapsed < seconds do
+        if not ST.active or not ST.alive then
+            return false
+        end
+        elapsed += task.wait()
+    end
+    return ST.active and ST.alive
+end
+
+function C.press(keyCode)
+    VIM:SendKeyEvent(true, keyCode, false, game)
+    task.wait(CFG.HOLD_TIME)
+    VIM:SendKeyEvent(false, keyCode, false, game)
+end
+
+function C.holdW(down)
+    if down == ST.wHeld then
+        return
+    end
+    ST.wHeld = down
+    VIM:SendKeyEvent(down, Enum.KeyCode.W, false, game)
+end
+
+function C.flatDir(fromPos, toPos)
+    local flat = (toPos - fromPos) * FLAT
+    if flat.Magnitude < 0.5 then
+        return nil
+    end
+    return flat.Unit
+end
+
+function C.angleTo(root, point)
+    local want = C.flatDir(root.Position, point)
+    local look = workspace.CurrentCamera.CFrame.LookVector * FLAT
+    if not want or look.Magnitude < 0.01 then
+        return 0
+    end
+    return math.deg(math.acos(math.clamp(look.Unit:Dot(want), -1, 1)))
+end
+
+-- Kamera diarahkan SEKALI saat perlu belok (tidak diputar tiap frame)
+function C.aim(root, point)
+    local want = C.flatDir(root.Position, point)
+    if not want then
+        return
+    end
+    local camera = workspace.CurrentCamera
+    local distance = math.clamp((camera.CFrame.Position - camera.Focus.Position).Magnitude, 8, 30)
+    local focus = root.Position + Vector3.new(0, 2, 0)
+    local eye = focus - want * distance + Vector3.new(0, distance * 0.35, 0)
+    camera.CFrame = CFrame.lookAt(eye, focus)
+end
+
+function C.turnIfNeeded(root, point)
+    if C.angleTo(root, point) > CFG.TURN_ANGLE then
+        C.aim(root, point)
+    end
+end
+
+-- ==========================================================
+-- DARAH
+-- ==========================================================
+-- Sumber darah: Humanoid bawaan Roblox. Kalau hp_check.lua menunjukkan game ini memakai
+-- sumber lain (atribut / GUI), fungsi ini yang diganti.
+local HP = {}
+function HP.read()
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.MaxHealth > 0 then
+        return humanoid.Health / humanoid.MaxHealth * 100, humanoid.Health, humanoid.MaxHealth
+    end
+    return nil
+end
+
+-- MANA: dari atribut karakter VitalCurrentMP / VitalMaxMP (hasil hp_check).
+-- Sekarang hanya ditampilkan di status, belum dipakai untuk logika (disimpan untuk nanti).
+local MP = {}
+function MP.read()
+    local character = player.Character
+    local current = character and character:GetAttribute("VitalCurrentMP")
+    local max = character and character:GetAttribute("VitalMaxMP")
+    if type(current) == "number" and type(max) == "number" and max > 0 then
+        return current / max * 100, current, max
+    end
+    return nil
+end
+
+-- ==========================================================
+-- AREA (berburu) + SAFE AREA (istirahat)
+-- ==========================================================
+-- Area & safe area disimpan lewat tab SAVE (profil) dan juga otomatis per akun
+-- (posisi terakhir dipakai), jadi tidak hilang saat script dijalankan ulang.
+local AREA = {
+    cur = nil,    -- { pos = Vector3, r = radius }
+    safe = nil,   -- Vector3
+    show = false,
+    visual = nil,
+}
+function AREA.flatDist(a, b)
+    return ((a - b) * FLAT).Magnitude
+end
+-- Posisi ini di dalam area? (area belum diset = selalu boleh)
+function AREA.inside(position, extra)
+    if not AREA.cur or not position then
+        return true
+    end
+    return AREA.flatDist(position, AREA.cur.pos) <= AREA.cur.r + (extra or 0)
+end
+function AREA.toVec(t)
+    if type(t) == "table" and tonumber(t.x) and tonumber(t.y) and tonumber(t.z) then
+        return Vector3.new(t.x, t.y, t.z)
+    end
+    return nil
+end
+function AREA.fromVec(v)
+    return v and { x = v.X, y = v.Y, z = v.Z } or nil
+end
+
+-- Gambar lingkaran area (oranye), tiang tengah (kuning), safe area (hijau).
+-- Dibuat di dalam Camera: hanya terlihat di layarmu, tidak bisa disentuh / diinjak.
+function AREA.draw()
+    if AREA.visual then
+        AREA.visual:Destroy()
+        AREA.visual = nil
+    end
+    if not AREA.show or (not AREA.cur and not AREA.safe) then
+        return
+    end
+    local folder = Instance.new("Folder")
+    folder.Name = "AutoHuntV2Area"
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = { folder }
+    if player.Character then
+        table.insert(ignore, player.Character)
+    end
+    if workspace:FindFirstChild("Mobs") then
+        table.insert(ignore, workspace.Mobs)
+    end
+    params.FilterDescendantsInstances = ignore
+
+    local function ground(position)
+        local hit = workspace:Raycast(position + Vector3.new(0, 40, 0), Vector3.new(0, -120, 0), params)
+        return hit and hit.Position or (position - Vector3.new(0, 3, 0))
+    end
+    local function part(size, cframe, color, transparency)
+        local p = Instance.new("Part")
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CanTouch = false
+        p.CastShadow = false
+        p.Material = Enum.Material.Neon
+        p.Color = color
+        p.Transparency = transparency
+        p.Size = size
+        p.CFrame = cframe
+        p.Parent = folder
+    end
+
+    if AREA.cur then
+        local center, r = AREA.cur.pos, AREA.cur.r
+        local count = math.clamp(math.floor(2 * math.pi * r / 6), 24, 120)
+        local points = {}
+        for i = 0, count - 1 do
+            local angle = i / count * 2 * math.pi
+            points[i + 1] = ground(center + Vector3.new(math.cos(angle) * r, 0, math.sin(angle) * r))
+                + Vector3.new(0, 0.3, 0)
+        end
+        for i = 1, count do
+            local a, b = points[i], points[i % count + 1]
+            local length = (b - a).Magnitude
+            if length > 0.1 then
+                part(Vector3.new(0.6, 0.6, length + 0.3), CFrame.lookAt((a + b) / 2, b),
+                    Color3.fromRGB(255, 140, 30), 0.25)
+            end
+        end
+        local g = ground(center)
+        part(Vector3.new(0.8, 12, 0.8), CFrame.new(g + Vector3.new(0, 6, 0)), Color3.fromRGB(255, 220, 60), 0.4)
+    end
+    if AREA.safe then
+        local g = ground(AREA.safe)
+        part(Vector3.new(1, 16, 1), CFrame.new(g + Vector3.new(0, 8, 0)), Color3.fromRGB(60, 230, 110), 0.3)
+        part(Vector3.new(6, 0.3, 6), CFrame.new(g + Vector3.new(0, 0.2, 0)), Color3.fromRGB(60, 230, 110), 0.5)
+    end
+    folder.Parent = workspace.CurrentCamera
+    AREA.visual = folder
+end
+
+function AREA.scan()
+    local _, root = C.get()
+    if not root then
+        return false
+    end
+    AREA.cur = { pos = root.Position, r = CFG.areaRadius }
+    AREA.draw()
+    return true
+end
+
+function AREA.clear()
+    AREA.cur = nil
+    AREA.draw()
+end
+
+function AREA.setSafe()
+    local _, root = C.get()
+    if not root then
+        return false
+    end
+    AREA.safe = root.Position
+    AREA.draw()
+    return true
+end
+
+function AREA.clearSafe()
+    AREA.safe = nil
+    AREA.draw()
+end
+
+-- Untuk simpan / muat: { center = {x,y,z}, r = radius, safe = {x,y,z} }
+function AREA.export()
+    return {
+        center = AREA.cur and AREA.fromVec(AREA.cur.pos),
+        r = AREA.cur and AREA.cur.r,
+        safe = AREA.fromVec(AREA.safe),
+    }
+end
+function AREA.import(t)
+    t = type(t) == "table" and t or {}
+    local center = AREA.toVec(t.center)
+    AREA.cur = center and { pos = center, r = tonumber(t.r) or CFG.areaRadius } or nil
+    AREA.safe = AREA.toVec(t.safe)
+    if AREA.cur then
+        CFG.areaRadius = AREA.cur.r
+    end
+    AREA.draw()
+end
+
+-- ==========================================================
+-- MOB
+-- ==========================================================
+local MOB = { modesFile = "auto_hunt_mobs.json", modes = {}, skipped = {} }
+for name, mode in pairs(CFG.DEFAULT_MOB_MODES) do
+    MOB.modes[name] = mode
+end
+do
+    for name, mode in pairs(FILE.load(MOB.modesFile) or {}) do
+        if mode == "off" or mode == "target" or mode == "avoid" or mode == "optional" then
+            MOB.modes[name] = mode
+        end
+    end
+end
+function MOB.saveModes()
+    FILE.save(MOB.modesFile, MOB.modes)
+end
+
+-- Prioritas jenis mob (urutan MOB LIST). enabled = mode PRIORITY, false = NORMAL
+local PRIO = { file = "auto_hunt_mob_priority.json", order = {}, current = nil, enabled = true }
+do
+    local saved = FILE.load(PRIO.file)
+    if saved then
+        for _, mobType in ipairs(saved) do
+            table.insert(PRIO.order, tostring(mobType))
+        end
+    end
+end
+function PRIO.save()
+    FILE.save(PRIO.file, PRIO.order)
+end
+function PRIO.indexOf(mobType)
+    local index = table.find(PRIO.order, mobType)
+    if not index then
+        table.insert(PRIO.order, mobType)
+        index = #PRIO.order
+    end
+    return index
+end
+function PRIO.move(mobType, step)
+    local index = PRIO.indexOf(mobType)
+    local other = index + step
+    if other >= 1 and other <= #PRIO.order then
+        PRIO.order[index], PRIO.order[other] = PRIO.order[other], PRIO.order[index]
+        PRIO.save()
+    end
+end
+
+function MOB.folder()
+    local mobs = workspace:FindFirstChild("Mobs")
+    return mobs and mobs:FindFirstChild("Active")
+end
+function MOB.typeOf(container)
+    return container.Name:match("^Monster_(.+)_[^_]+$")
+end
+function MOB.id(container)
+    return container.Name:match("_([^_]+)$") or "?"
+end
+function MOB.label(container)
+    return (MOB.typeOf(container) or "?") .. "#" .. MOB.id(container)
+end
+function MOB.pos(container)
+    local mobType = MOB.typeOf(container)
+    local model = (mobType and container:FindFirstChild(mobType)) or container
+    if model:IsA("BasePart") then
+        return model.Position
+    end
+    if model:IsA("Model") then
+        local part = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position
+    end
+    return nil
+end
+function MOB.alive(container)
+    if not container or not container.Parent then
+        return false
+    end
+    local humanoid = container:FindFirstChildWhichIsA("Humanoid", true)
+    return not humanoid or humanoid.Health > 0
+end
+-- Masih hidup DAN masih di dalam area
+function MOB.aliveInArea(container)
+    return MOB.alive(container) and AREA.inside(MOB.pos(container))
+end
+function MOB.isSkipped(container)
+    local untilTime = MOB.skipped[container]
+    if untilTime and os.clock() >= untilTime then
+        MOB.skipped[container] = nil
+        return false
+    end
+    return untilTime ~= nil
+end
+
+-- Posisi mob "Hindari" + posisi pemain lain (bukan whitelist)
+function MOB.avoidInfo()
+    local info = { mobs = {}, players = {} }
+    local folder = MOB.folder()
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        local mobType = MOB.typeOf(container)
+        if mobType and MOB.modes[mobType] == "avoid" then
+            local position = MOB.pos(container)
+            if position then
+                table.insert(info.mobs, position)
+            end
+        end
+    end
+    for _, other in ipairs(Players:GetPlayers()) do
+        local character = other ~= player and not WL.has(other) and other.Character
+        local otherRoot = character and character:FindFirstChild("HumanoidRootPart")
+        if otherRoot then
+            table.insert(info.players, otherRoot.Position)
+        end
+    end
+    return info
+end
+
+function MOB.nearAvoided(position, info)
+    for _, avoid in ipairs(info.mobs) do
+        if (avoid - position).Magnitude <= CFG.AVOID_RADIUS then
+            return true
+        end
+    end
+    if CFG.avoidPlayerMobs then
+        for _, playerPosition in ipairs(info.players) do
+            if (playerPosition - position).Magnitude <= CFG.mobNearPlayer then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Mob ini boleh jadi target? Hasil: posisinya, atau nil.
+-- ignorePrio = true: tidak dibatasi jenis prioritas yang sedang dikejar (dipakai QUEUE)
+function MOB.candidate(container, info, ignorePrio)
+    local mobType = container.Parent and MOB.typeOf(container)
+    if not mobType or MOB.modes[mobType] ~= "target" then
+        return nil
+    end
+    if not ignorePrio and PRIO.current and mobType ~= PRIO.current then
+        return nil
+    end
+    if MOB.isSkipped(container) or not MOB.alive(container) then
+        return nil
+    end
+    local position = MOB.pos(container)
+    if not position or not AREA.inside(position) or MOB.nearAvoided(position, info) then
+        return nil
+    end
+    return position
+end
+
+function MOB.candidates(ignorePrio, info)
+    local list = {}
+    local folder = MOB.folder()
+    info = info or MOB.avoidInfo()
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        local position = MOB.candidate(container, info, ignorePrio)
+        if position then
+            table.insert(list, { mob = container, pos = position })
+        end
+    end
+    return list
+end
+
+-- Mode PRIORITY: jenis "Incar" paling atas yang masih ada di area = satu-satunya yang dikejar
+function PRIO.pick()
+    PRIO.current = nil
+    if not PRIO.enabled then
+        return
+    end
+    local bestIndex = math.huge
+    for _, entry in ipairs(MOB.candidates(true)) do
+        local mobType = MOB.typeOf(entry.mob)
+        local index = PRIO.indexOf(mobType)
+        if index < bestIndex then
+            PRIO.current, bestIndex = mobType, index
+        end
+    end
+end
+
+-- MULTI: "terdekat + terbanyak"
+function MOB.bestLead(fromPosition)
+    local list = MOB.candidates(false)
+    if #list == 0 then
+        return nil
+    end
+    local nearest = math.huge
+    for _, entry in ipairs(list) do
+        entry.dist = (entry.pos - fromPosition).Magnitude
+        nearest = math.min(nearest, entry.dist)
+    end
+    local best, bestCount, bestDistance = nil, -1, math.huge
+    for _, candidate in ipairs(list) do
+        if candidate.dist <= nearest + CFG.NEAR_SLACK then
+            local count = 0
+            for _, other in ipairs(list) do
+                if other ~= candidate and (other.pos - candidate.pos).Magnitude <= CFG.groupRadius then
+                    count += 1
+                end
+            end
+            count = math.min(count, CFG.GROUP_EXTRA)
+            if count > bestCount or (count == bestCount and candidate.dist < bestDistance) then
+                best, bestCount, bestDistance = candidate, count, candidate.dist
+            end
+        end
+    end
+    return best.mob, best.dist
+end
+
+-- Grup 4 arah dari mob patokan: depan / kanan / kiri / belakang (relatif arah datang)
+function MOB.directionalGroup(anchor, fromPosition)
+    local anchorPosition = MOB.pos(anchor)
+    local result = { anchor = anchor, anchorPosition = anchorPosition }
+    if not anchorPosition then
+        return result
+    end
+    local forward = (anchorPosition - fromPosition) * FLAT
+    forward = forward.Magnitude > 0.5 and forward.Unit or Vector3.new(0, 0, -1)
+    local right = forward:Cross(Vector3.yAxis)
+    local best = {}
+    for _, entry in ipairs(MOB.candidates(false)) do
+        if entry.mob ~= anchor then
+            local offset = (entry.pos - anchorPosition) * FLAT
+            local distance = offset.Magnitude
+            if distance <= CFG.groupRadius and distance > 0.5 then
+                local f, r = offset:Dot(forward), offset:Dot(right)
+                local direction
+                if math.abs(f) >= math.abs(r) then
+                    direction = f >= 0 and "front" or "back"
+                else
+                    direction = r >= 0 and "right" or "left"
+                end
+                if not best[direction] or distance < best[direction].distance then
+                    best[direction] = { mob = entry.mob, distance = distance }
+                end
+            end
+        end
+    end
+    for _, direction in ipairs({ "front", "right", "left", "back" }) do
+        result[direction] = best[direction] and best[direction].mob
+    end
+    return result
+end
+MOB.DIRECTION_TEXT = { front = "depan", right = "kanan", left = "kiri", back = "belakang" }
+
+-- Mob "Opsional" terdekat dalam OPTIONAL_RADIUS (jarak atau nil)
+function MOB.nearestOptional(position)
+    local folder = MOB.folder()
+    local best = nil
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        local mobType = MOB.typeOf(container)
+        if mobType and MOB.modes[mobType] == "optional" and MOB.alive(container) then
+            local mobPosition = MOB.pos(container)
+            local distance = mobPosition and (mobPosition - position).Magnitude
+            if distance and distance <= CFG.OPTIONAL_RADIUS and (not best or distance < best) then
+                best = distance
+            end
+        end
+    end
+    return best
+end
+
+-- Penanda grup: yang dituju merah, sisanya oranye
+local MARK = { list = {} }
+function MARK.group(group, current)
+    for i = 1, 5 do
+        local highlight = MARK.list[i]
+        if not highlight then
+            highlight = Instance.new("Highlight")
+            highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+            highlight.FillTransparency = 0.5
+            highlight.Parent = gui
+            MARK.list[i] = highlight
+        end
+        local mob = group and group[i]
+        highlight.Adornee = mob
+        highlight.Enabled = mob ~= nil and mob.Parent ~= nil
+        highlight.FillColor = mob == current and Color3.fromRGB(255, 70, 70) or Color3.fromRGB(255, 160, 40)
+    end
+end
+
+-- ==========================================================
+-- QUEUE (mode SINGLE): antrean 4 mob berikutnya, berantai dari mob sebelumnya
+-- ==========================================================
+local QUEUE = { list = {}, size = 4 }
+function QUEUE.rank(container)
+    return PRIO.enabled and PRIO.indexOf(MOB.typeOf(container)) or 1
+end
+function QUEUE.best(fromPosition, exclude, info)
+    local folder = MOB.folder()
+    local best, bestRank, bestDistance = nil, math.huge, math.huge
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        if not exclude[container] then
+            local position = MOB.candidate(container, info, true)
+            if position then
+                local rank = QUEUE.rank(container)
+                local distance = (position - fromPosition).Magnitude
+                if rank < bestRank or (rank == bestRank and distance < bestDistance) then
+                    best, bestRank, bestDistance = container, rank, distance
+                end
+            end
+        end
+    end
+    return best, bestRank
+end
+function QUEUE.refill(fromPosition)
+    local info = MOB.avoidInfo()
+    local kept, inQueue = {}, {}
+    for _, container in ipairs(QUEUE.list) do
+        if MOB.candidate(container, info, true) then
+            table.insert(kept, container)
+            inQueue[container] = true
+        end
+    end
+    QUEUE.list = kept
+    -- Top priority langsung ke depan antrean
+    local top, topRank = QUEUE.best(fromPosition, inQueue, info)
+    local front = QUEUE.list[1]
+    if top and (not front or topRank < QUEUE.rank(front)) then
+        table.insert(QUEUE.list, 1, top)
+        inQueue[top] = true
+    end
+    while #QUEUE.list < QUEUE.size do
+        local last = QUEUE.list[#QUEUE.list]
+        local from = (last and MOB.pos(last)) or fromPosition
+        local nextMob = QUEUE.best(from, inQueue, info)
+        if not nextMob then
+            break
+        end
+        table.insert(QUEUE.list, nextMob)
+        inQueue[nextMob] = true
+    end
+    while #QUEUE.list > QUEUE.size do
+        table.remove(QUEUE.list)
+    end
+end
+function QUEUE.take(fromPosition)
+    QUEUE.refill(fromPosition)
+    local target = table.remove(QUEUE.list, 1)
+    if not target then
+        return nil, "Tidak ada mob incar di area (cek MOB LIST)"
+    end
+    local position = MOB.pos(target) or fromPosition
+    QUEUE.refill(position)
+    return target, (position - fromPosition).Magnitude
+end
+function QUEUE.text()
+    local names = {}
+    for _, container in ipairs(QUEUE.list) do
+        table.insert(names, MOB.label(container))
+    end
+    return #names > 0 and ("Antrean: " .. table.concat(names, " > ")) or "Antrean kosong"
+end
+
+-- ==========================================================
+-- JALAN KAKI (W + pathfinding, kamera diarahkan tiap belok)
+-- ==========================================================
+local WALK = {
+    path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true }),
+}
+function WALK.waypoints(fromPosition, toPosition)
+    local points = {}
+    local ok = pcall(function()
+        WALK.path:ComputeAsync(fromPosition, toPosition)
+    end)
+    if ok and WALK.path.Status == Enum.PathStatus.Success then
+        for _, waypoint in ipairs(WALK.path:GetWaypoints()) do
+            table.insert(points, {
+                position = waypoint.Position,
+                jump = waypoint.Action == Enum.PathWaypointAction.Jump,
+            })
+        end
+    end
+    if #points == 0 then
+        table.insert(points, { position = toPosition, jump = false })
+    end
+    return points
+end
+function WALK.new()
+    return { waypoints = nil, index = 1, nextCheck = 0, target = nil }
+end
+
+-- 1 langkah jalan (dipanggil tiap frame)
+function WALK.step(walker, root, target, targetPosition)
+    local pathEnd = walker.waypoints and walker.waypoints[#walker.waypoints].position
+    if walker.target ~= target or not walker.waypoints
+        or (pathEnd - targetPosition).Magnitude > CFG.REPATH_DISTANCE then
+        walker.target = target
+        walker.waypoints, walker.index = WALK.waypoints(root.Position, targetPosition), 1
+        C.aim(root, walker.waypoints[1].position)
+    end
+    local waypoints = walker.waypoints
+    waypoints[#waypoints].position = targetPosition
+
+    local point = waypoints[walker.index]
+    local flat = ((point.position - root.Position) * FLAT).Magnitude
+    if flat < CFG.WAYPOINT_REACHED and walker.index < #waypoints then
+        walker.index += 1
+        point = waypoints[walker.index]
+        if point.jump then
+            C.press(Enum.KeyCode.Space)
+        end
+        C.aim(root, point.position)
+    end
+
+    if os.clock() >= walker.nextCheck then
+        walker.nextCheck = os.clock() + CFG.CHECK_GAP
+        C.turnIfNeeded(root, point.position)
+        -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
+        if os.clock() >= ST.nextOptionalHit and MOB.nearestOptional(root.Position) then
+            C.press(CFG.ATTACK_KEY)
+            ST.nextOptionalHit = os.clock() + CFG.attackGap
+        end
+    end
+    C.holdW(true)
+end
+
+-- Perjalanan jalan kaki ke titik (safe area / balik ke area), dengan deteksi nyangkut:
+-- tidak bergerak STUCK_MOVE stud selama STUCK_TIME detik = lompat + hitung path baru.
+-- stopCheck (opsional): fungsi, kalau true perjalanan dihentikan (dicek tiap 1 detik).
+-- Hasil: true = sampai
+function WALK.travel(position, label, arrive, maxTime, stopCheck)
+    local walker = WALK.new()
+    local started = os.clock()
+    local lastPosition, lastMoveAt, nextStopCheck = nil, os.clock(), 0
+    while ST.active and ST.alive do
+        local _, root = C.get()
+        if not root then
+            C.holdW(false)
+            if not C.wait(0.5) then
+                break
+            end
+        else
+            local distance = AREA.flatDist(position, root.Position)
+            if distance <= arrive then
+                C.holdW(false)
+                return true
+            end
+            if os.clock() - started > maxTime then
+                C.holdW(false)
+                return false
+            end
+            if stopCheck and os.clock() >= nextStopCheck then
+                nextStopCheck = os.clock() + 1
+                if stopCheck() then
+                    C.holdW(false)
+                    return false
+                end
+            end
+            if not lastPosition or (root.Position - lastPosition).Magnitude >= CFG.STUCK_MOVE then
+                lastPosition, lastMoveAt = root.Position, os.clock()
+            elseif os.clock() - lastMoveAt >= CFG.STUCK_TIME then
+                C.press(Enum.KeyCode.Space)
+                walker.waypoints = nil -- path baru dari posisi sekarang
+                lastMoveAt = os.clock()
+            end
+            WALK.step(walker, root, "travel", position)
+            if label then
+                setStatus(string.format("%s (%.0f stud)", label, distance))
+            end
+            task.wait()
+        end
+    end
+    C.holdW(false)
+    return false
+end
+
+-- ==========================================================
+-- PEMAIN: zona = radius area + margin (tanpa area: 200 stud dari karakter)
+-- ==========================================================
+local PLR = { nearSince = {} }
+function PLR.zoneText()
+    if AREA.cur then
+        return string.format("area %d + margin %d stud", AREA.cur.r, CFG.playerMargin)
+    end
+    return string.format("%d stud dari karakter (area belum diset)", CFG.PAUSE_RADIUS_NO_AREA)
+end
+function PLR.inZone(otherRoot, myRoot)
+    if AREA.cur then
+        return AREA.flatDist(otherRoot.Position, AREA.cur.pos) <= AREA.cur.r + CFG.playerMargin
+    end
+    return (otherRoot.Position - myRoot.Position).Magnitude <= CFG.PAUSE_RADIUS_NO_AREA
+end
+-- Semua pemain lain di zona: { player, root, distance (ke karakter), whitelisted }
+function PLR.inZoneList(includeWhitelist)
+    local list = {}
+    local _, myRoot = C.get()
+    if not myRoot then
+        return list
+    end
+    for _, other in ipairs(Players:GetPlayers()) do
+        local whitelisted = WL.has(other)
+        local character = other ~= player and (includeWhitelist or not whitelisted) and other.Character
+        local otherRoot = character and character:FindFirstChild("HumanoidRootPart")
+        if otherRoot and PLR.inZone(otherRoot, myRoot) then
+            table.insert(list, {
+                player = other, root = otherRoot, whitelisted = whitelisted,
+                distance = (otherRoot.Position - myRoot.Position).Magnitude,
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.distance < b.distance
+    end)
+    return list
+end
+
+-- Pemain yang sudah >= approachTime detik terus di zona (atau nil)
+function PLR.stayingNear()
+    local now = os.clock()
+    local stillNear = {}
+    local longest, longestTime = nil, 0
+    for _, entry in ipairs(PLR.inZoneList(false)) do
+        local other = entry.player
+        stillNear[other] = true
+        PLR.nearSince[other] = PLR.nearSince[other] or now
+        local duration = now - PLR.nearSince[other]
+        if duration > longestTime then
+            longest, longestTime = other, duration
+        end
+    end
+    for other in pairs(PLR.nearSince) do
+        if not stillNear[other] then
+            PLR.nearSince[other] = nil
+        end
+    end
+    ST.playerWarn = longest and string.format("%s di zona %.0f/%d dtk", longest.DisplayName,
+        longestTime, CFG.approachTime) or nil
+    if longest and longestTime >= CFG.approachTime then
+        return longest
+    end
+    return nil
+end
+
+-- Pemain betah di zona: jauhi FLEE_TIME detik, lalu diam sampai keluar zona.
+-- Hasil: lama pause (detik), dipakai untuk memperpanjang batas waktu
+function PLR.pauseIfNear()
+    if not CFG.PAUSE_ON_PLAYER or not ST.active then
+        return 0
+    end
+    if not PLR.stayingNear() then
+        return 0
+    end
+    local pausedAt = os.clock()
+    ST.state = "pause"
+    local walker = WALK.new()
+    local fleeTarget, nextAim = nil, 0
+    while ST.active and ST.alive do
+        local near = PLR.inZoneList(false)[1]
+        if not near then
+            break
+        end
+        local _, root = C.get()
+        local fleeing = os.clock() - pausedAt < CFG.FLEE_TIME
+        if fleeing and root then
+            if not fleeTarget or os.clock() >= nextAim then
+                local away = (root.Position - near.root.Position) * FLAT
+                away = away.Magnitude > 0.5 and away.Unit or Vector3.new(0, 0, 1)
+                fleeTarget = root.Position + away * CFG.FLEE_DISTANCE
+                nextAim = os.clock() + 1
+            end
+            WALK.step(walker, root, "flee", fleeTarget)
+            setStatus(string.format("Menjauhi %s (%.0f stud) | %.0f dtk",
+                near.player.DisplayName, near.distance, CFG.FLEE_TIME - (os.clock() - pausedAt)))
+            task.wait()
+        else
+            C.holdW(false)
+            setStatus(string.format("%s masih di zona (%.0f stud), tunggu keluar", near.player.DisplayName, near.distance))
+            task.wait(0.5)
+        end
+    end
+    C.holdW(false)
+    if ST.active then
+        ST.state = "hunt"
+        setStatus("Lanjut: pemain sudah keluar zona")
+    end
+    return os.clock() - pausedAt
+end
+
+-- ==========================================================
+-- DROP: tandai + ambil (jalan ke drop, lalu remote pickup bawaan game)
+-- ==========================================================
+local DROP = { marks = {}, givenUp = {} }
+function DROP.itemPart(item)
+    if item:IsA("Model") then
+        return item.PrimaryPart or item:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return item:IsA("BasePart") and item or nil
+end
+-- Nama dari pickup_[id] > RarityLabel > Text
+function DROP.displayName(item, part)
+    local rarityLabel = item:FindFirstChild("RarityLabel", true)
+    if rarityLabel then
+        local textObject = rarityLabel:IsA("TextLabel") and rarityLabel
+            or rarityLabel:FindFirstChild("Text")
+            or rarityLabel:FindFirstChildWhichIsA("TextLabel", true)
+        if textObject and textObject:IsA("TextLabel") then
+            local text = textObject.Text:gsub("<[^>]+>", "")
+            if text ~= "" then
+                return text
+            end
+        end
+    end
+    local name = part and part.Name or item.Name
+    return (name:gsub("^Mat_", ""):gsub("Mesh$", ""))
+end
+function DROP.watchColor(item, part, displayName)
+    local check = (displayName .. "|" .. item.Name .. "|" .. (part and part.Name or "")):lower():gsub("%s", "")
+    for _, watch in ipairs(CFG.WATCH_DROPS) do
+        if check:find(watch.keyword:lower():gsub("%s", ""), 1, true) then
+            return watch.color
+        end
+    end
+    return nil
+end
+function DROP.find(fromPosition, radius, includeAll)
+    local folder = workspace:FindFirstChild("WorldItems")
+    local found = {}
+    for _, item in ipairs(folder and folder:GetChildren() or {}) do
+        local part = DROP.itemPart(item)
+        if part then
+            local distance = (part.Position - fromPosition).Magnitude
+            if distance <= radius then
+                local displayName = DROP.displayName(item, part)
+                local color = DROP.watchColor(item, part, displayName)
+                    or (includeAll and Color3.fromRGB(200, 200, 200))
+                if color then
+                    table.insert(found, {
+                        item = item, part = part, name = displayName, color = color, distance = distance,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(found, function(a, b)
+        return a.distance < b.distance
+    end)
+    return found
+end
+-- Drop yang perlu diambil sekarang (dalam radius ambil, di area, belum pernah gagal)
+function DROP.nextPending(fromPosition, includeAll)
+    for _, entry in ipairs(DROP.find(fromPosition, CFG.dropRadius, includeAll)) do
+        if not DROP.givenUp[entry.item] and AREA.inside(entry.part.Position, CFG.AREA_DROP_MARGIN) then
+            return entry
+        end
+    end
+    return nil
+end
+
+function DROP.removeMark(item)
+    local mark = DROP.marks[item]
+    if mark then
+        mark.highlight:Destroy()
+        mark.billboard:Destroy()
+        DROP.marks[item] = nil
+    end
+end
+function DROP.getMark(entry)
+    local mark = DROP.marks[entry.item]
+    if mark then
+        return mark
+    end
+    local highlight = Instance.new("Highlight")
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = 0.5
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Adornee = entry.item
+    highlight.Parent = gui
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.new(0, 200, 0, 32)
+    billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Adornee = entry.part
+    billboard.Parent = gui
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.TextStrokeTransparency = 0
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = CFG.DROP_TEXT_SIZE
+    label.Parent = billboard
+    mark = { highlight = highlight, billboard = billboard, label = label }
+    DROP.marks[entry.item] = mark
+    return mark
+end
+
+-- Tanda drop diperbarui 2x per detik (jalan terus walau hunt di-STOP)
+task.spawn(function()
+    while ST.alive do
+        pcall(function()
+            local _, root = C.get()
+            local keep = {}
+            if root then
+                for index, entry in ipairs(DROP.find(root.Position, CFG.DROP_MARK_RADIUS)) do
+                    if index > CFG.MAX_DROP_MARKS then
+                        break
+                    end
+                    keep[entry.item] = true
+                    local mark = DROP.getMark(entry)
+                    mark.highlight.FillColor = entry.color
+                    mark.label.TextColor3 = entry.color
+                    mark.label.Text = entry.name
+                end
+            end
+            for item in pairs(DROP.marks) do
+                if not keep[item] or not item.Parent then
+                    DROP.removeMark(item)
+                end
+            end
+        end)
+        task.wait(0.5)
+    end
+    for item in pairs(DROP.marks) do
+        DROP.removeMark(item)
+    end
+end)
+
+function DROP.requestPickup(item)
+    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    local inventory = remotes and remotes:FindFirstChild("Inventory")
+    local remote = inventory and inventory:FindFirstChild("RequestPickupItem")
+    local pickupId = item.Name:sub(1, 7) == "pickup_" and item.Name or item:GetAttribute("pickupId")
+    if not remote or type(pickupId) ~= "string" then
+        return false
+    end
+    return (pcall(function()
+        remote:FireServer({ pickupId = pickupId })
+    end))
+end
+
+function DROP.collect(skipAppearWait)
+    if not skipAppearWait then
+        task.wait(0.5) -- beri waktu drop muncul setelah mob mati
+    end
+    local walker = WALK.new()
+    while ST.active and ST.alive do
+        local _, root = C.get()
+        if not root then
+            return
+        end
+        local drop = DROP.nextPending(root.Position, CFG.collectMode == "all")
+        if not drop then
+            C.holdW(false)
+            return
+        end
+        -- 1. Jalan ke drop
+        local deadline = os.clock() + CFG.dropWait
+        while drop.item.Parent and ST.active and ST.alive and os.clock() < deadline do
+            deadline += PLR.pauseIfNear()
+            local _, r = C.get()
+            if not r then
+                break
+            end
+            local d = ((drop.part.Position - r.Position) * FLAT).Magnitude
+            if d <= CFG.PICKUP_DISTANCE then
+                break
+            end
+            WALK.step(walker, r, drop.item, drop.part.Position)
+            setStatus(string.format("Jalan ke drop %s (%.0f stud)", drop.name, d))
+            task.wait()
+        end
+        C.holdW(false)
+        if not ST.active or not ST.alive then
+            return
+        end
+        -- 2. Ambil (kirim ulang dengan jeda sampai drop hilang)
+        if drop.item.Parent then
+            local _, r = C.get()
+            if r and ((drop.part.Position - r.Position) * FLAT).Magnitude <= CFG.PICKUP_DISTANCE then
+                setStatus("Ambil " .. drop.name)
+                for _ = 1, CFG.PICKUP_MAX_TRY do
+                    if not drop.item.Parent then
+                        break
+                    end
+                    if not DROP.requestPickup(drop.item) then
+                        setStatus("Remote pickup tidak ditemukan")
+                        break
+                    end
+                    if not C.wait(CFG.PICKUP_RETRY) then
+                        return
+                    end
+                end
+            end
+        end
+        if drop.item.Parent then
+            DROP.givenUp[drop.item] = true
+            setStatus("Gagal ambil " .. drop.name .. ", lewati")
+        else
+            ST.picked += 1
+        end
+    end
+end
+
+-- ==========================================================
+-- ISTIRAHAT (SAFE AREA)
+-- ==========================================================
+local REST = {}
+-- Perlu istirahat? Hasil: alasan (teks) atau nil
+function REST.need()
+    if ST.forceRest then
+        return ST.forceRest
+    end
+    local percent = HP.read()
+    if CFG.restHp > 0 and percent and percent < CFG.restHp then
+        return string.format("darah %d%%", math.floor(percent))
+    end
+    if CFG.restEvery > 0 and os.clock() - ST.lastRestAt >= CFG.restEvery then
+        return "jadwal"
+    end
+    return nil
+end
+-- Darah sangat kritis (di tengah pertarungan)
+function REST.emergency()
+    local percent = HP.read()
+    return CFG.restHp > 0 and percent ~= nil and percent > 0 and percent < CFG.restHp * CFG.EMERGENCY_FACTOR
+end
+function REST.run(reason)
+    ST.state = "rest"
+    C.holdW(false)
+    MARK.group(nil)
+    local _, root = C.get()
+    local back = AREA.cur and AREA.cur.pos or (root and root.Position)
+    -- 1. Jalan kaki ke safe area (kalau sudah diset)
+    if AREA.safe then
+        local arrived = WALK.travel(AREA.safe, "Ke safe area (" .. reason .. ")", CFG.SAFE_ARRIVE, CFG.TRAVEL_MAX)
+        if not arrived and ST.active then
+            warn("[Auto Hunt V2] gagal sampai safe area, istirahat di posisi sekarang")
+        end
+    end
+    C.holdW(false)
+    -- 2. Diam sampai darah naik (minimal restMin detik, maksimal restMax detik)
+    local started = os.clock()
+    while ST.active and ST.alive do
+        local percent = HP.read() or 100
+        local elapsed = os.clock() - started
+        if (elapsed >= CFG.restMin and percent >= CFG.restFull) or elapsed >= CFG.restMax then
+            break
+        end
+        setStatus(string.format("Istirahat (%s)%s: darah %d%% -> %d%% | %d/%d dtk",
+            reason, AREA.safe and "" or " di tempat", math.floor(percent), CFG.restFull,
+            math.floor(elapsed), CFG.restMax))
+        if not C.wait(0.5) then
+            break
+        end
+    end
+    ST.lastRestAt = os.clock()
+    ST.forceRest = nil
+    -- 3. Jalan kaki kembali ke area
+    if ST.active and AREA.safe and back then
+        WALK.travel(back, "Kembali ke area", AREA.cur and AREA.cur.r * 0.5 or 8, CFG.TRAVEL_MAX)
+    end
+    if ST.active then
+        ST.state = "hunt"
+    end
+end
+
+-- ==========================================================
+-- BERBURU (satu grup)
+-- ==========================================================
+local HUNT = {}
+function HUNT.once()
+    local _, rootPart = C.get()
+    if not rootPart then
+        setStatus("Menunggu karakter...")
+        C.wait(1)
+        return
+    end
+
+    -- A. Perlu istirahat? (dicek di antara target: target sebelumnya sudah selesai)
+    local restReason = REST.need()
+    if restReason then
+        REST.run(restReason)
+        return
+    end
+
+    -- B. Karakter di luar area (misal habis menjauhi pemain): jalan balik ke dalam dulu
+    if AREA.cur and not AREA.inside(rootPart.Position) then
+        WALK.travel(AREA.cur.pos, "Di luar area, kembali", AREA.cur.r * CFG.AREA_RETURN_RATIO, CFG.TRAVEL_MAX)
+        return
+    end
+
+    -- C. Drop prioritas dekat kita diambil dulu
+    if DROP.nextPending(rootPart.Position, false) then
+        DROP.collect(true)
+        if not ST.active or not ST.alive then
+            return
+        end
+        _, rootPart = C.get()
+        if not rootPart then
+            return
+        end
+    end
+
+    -- D. Pilih target
+    PRIO.pick()
+    local lead, distance
+    if CFG.singleTarget then
+        lead, distance = QUEUE.take(rootPart.Position)
+        if lead then
+            print("[Auto Hunt V2] target " .. MOB.label(lead) .. " | " .. QUEUE.text())
+        end
+    else
+        lead, distance = MOB.bestLead(rootPart.Position)
+    end
+    if not lead then
+        -- Tidak ada mob: tunggu di tengah area (berhenti jalan kalau mob muncul)
+        if AREA.cur and AREA.flatDist(rootPart.Position, AREA.cur.pos) > 12 then
+            WALK.travel(AREA.cur.pos, "Tidak ada mob di area, ke tengah area", 10, 60, function()
+                return #MOB.candidates(true) > 0
+            end)
+        else
+            setStatus(type(distance) == "string" and distance or "Tidak ada mob incar di area, cari ulang...")
+            C.wait(CFG.EMPTY_WAIT)
+        end
+        return
+    end
+
+    -- E. Grup 4 arah (MULTI) / 1 mob (SINGLE)
+    local directional = CFG.singleTarget and {} or MOB.directionalGroup(lead, rootPart.Position)
+    local centerPosition = directional.anchorPosition
+    local group = { lead }
+    for _, direction in ipairs({ "front", "right", "left", "back" }) do
+        if directional[direction] then
+            table.insert(group, directional[direction])
+        end
+    end
+    local total = #group
+    local deadline = os.clock() + CFG.huntTimeout * total
+    local walker = WALK.new()
+    local timedOut = false
+    local warrior = CFG.warriorMode
+
+    -- Mob grup yang masih hidup DAN masih di area
+    local function aliveList()
+        local list = {}
+        for _, mob in ipairs(group) do
+            if MOB.aliveInArea(mob) then
+                table.insert(list, mob)
+            end
+        end
+        return list
+    end
+
+    local nextStealCheck = 0
+    local function shouldStop()
+        deadline += PLR.pauseIfNear() -- waktu pause tidak dihitung
+        if not ST.active or not ST.alive then
+            return true
+        end
+        if REST.emergency() then
+            ST.forceRest = "darah kritis"
+            setStatus("Darah kritis! Tinggalkan pertarungan, ke safe area")
+            return true
+        end
+        if os.clock() > deadline then
+            timedOut = true
+            return true
+        end
+        -- Target didekati pemain lain: tinggalkan grup
+        if CFG.avoidPlayerMobs and os.clock() >= nextStealCheck then
+            nextStealCheck = os.clock() + 0.5
+            local info = MOB.avoidInfo()
+            for _, mob in ipairs(group) do
+                local position = MOB.alive(mob) and MOB.pos(mob)
+                if position then
+                    for _, playerPosition in ipairs(info.players) do
+                        if (playerPosition - position).Magnitude <= CFG.mobNearPlayer then
+                            timedOut = true
+                            setStatus("Target didekati pemain lain, cari target lain")
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    -- F. HOUND: datangi patokan > depan > kanan > kiri, lalu balik ke tengah
+    --    WARRIOR: langsung ke tengah gerombolan (tidak mendatangi satu per satu)
+    local route = {}
+    if not warrior then
+        route = { { mob = lead, label = "patokan" } }
+        for _, direction in ipairs({ "front", "right", "left" }) do
+            if directional[direction] then
+                table.insert(route, { mob = directional[direction], label = MOB.DIRECTION_TEXT[direction] })
+            end
+        end
+    end
+    for order, stop in ipairs(route) do
+        local mob = stop.mob
+        while MOB.aliveInArea(mob) and not shouldStop() do
+            local _, root = C.get()
+            local position = MOB.pos(mob)
+            if not root or not position then
+                break
+            end
+            local mobDistance = (position - root.Position).Magnitude
+            if mobDistance <= CFG.ATTACK_RANGE then
+                break
+            end
+            MARK.group(group, mob)
+            WALK.step(walker, root, mob, position)
+            setStatus(string.format("Ke %s %d/%d %s (%.0f stud)", stop.label, order, #route, MOB.label(mob), mobDistance))
+            task.wait()
+        end
+        if shouldStop() then
+            break
+        end
+    end
+
+    if centerPosition and #route > 1 and not shouldStop() then
+        while not shouldStop() do
+            local _, root = C.get()
+            if not root then
+                break
+            end
+            local d = ((centerPosition - root.Position) * FLAT).Magnitude
+            if d <= CFG.WAYPOINT_REACHED then
+                break
+            end
+            MARK.group(group, nil)
+            WALK.step(walker, root, "center", centerPosition)
+            setStatus(string.format("Balik ke tengah (%.0f stud) | grup %d", d, total))
+            task.wait()
+        end
+        C.holdW(false)
+        walker.waypoints = nil
+    end
+
+    -- G. Serang sampai semua mob grup hilang
+    local nextAttack = 0
+    while not shouldStop() do
+        local alive = aliveList()
+        if #alive == 0 then
+            break
+        end
+        local _, root = C.get()
+        if not root then
+            break
+        end
+        local target, targetPosition, targetDistance = nil, nil, math.huge
+        for _, mob in ipairs(alive) do
+            local position = MOB.pos(mob)
+            local d = position and (position - root.Position).Magnitude
+            if d and d < targetDistance then
+                target, targetPosition, targetDistance = mob, position, d
+            end
+        end
+        if not target then
+            break
+        end
+        MARK.group(group, target)
+
+        targetDistance = ((targetPosition - root.Position) * FLAT).Magnitude
+        local attackRange, stayRange, walkTarget = CFG.WARRIOR_SINGLE_ARRIVE, CFG.WARRIOR_SINGLE_STAY, target
+        if not warrior then
+            attackRange, stayRange = CFG.ATTACK_RANGE, CFG.CHASE_RANGE
+        end
+        local centered = false
+        if warrior and #alive >= 2 then
+            local sum, n = Vector3.zero, 0
+            for _, mob in ipairs(alive) do
+                local position = MOB.pos(mob)
+                if position then
+                    sum += position
+                    n += 1
+                end
+            end
+            if n >= 2 then
+                targetPosition = sum / n
+                targetDistance = ((targetPosition - root.Position) * FLAT).Magnitude
+                attackRange, stayRange, walkTarget = CFG.WARRIOR_CENTER_ARRIVE, CFG.WARRIOR_CENTER_STAY, "center"
+                centered = true
+            end
+        end
+
+        if targetDistance <= attackRange or (not ST.wHeld and targetDistance <= stayRange) then
+            if ST.wHeld then
+                C.holdW(false)
+                C.aim(root, targetPosition)
+            end
+            walker.waypoints = nil
+            if os.clock() >= (walker.nextFace or 0) then
+                walker.nextFace = os.clock() + 0.5
+                local facePosition = MOB.pos(target)
+                if facePosition then
+                    C.turnIfNeeded(root, facePosition)
+                end
+            end
+            local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
+            if CFG.BUFF_ENABLED and os.clock() >= ST.nextBuff then
+                -- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1)
+                setStatus(string.format("Pakai skill 2 (tahan E %s dtk)", tostring(CFG.buffHold)))
+                C.press(CFG.BUFF_KEY)
+                if not C.wait(CFG.SWITCH_GAP) then break end
+                VIM:SendKeyEvent(true, CFG.ATTACK_KEY, false, game)
+                local held = C.wait(CFG.buffHold)
+                VIM:SendKeyEvent(false, CFG.ATTACK_KEY, false, game)
+                if not held then break end
+                if not C.wait(CFG.SWITCH_GAP) then break end
+                C.press(damageKey)
+                ST.selectedDamageWarrior = warrior
+                if not C.wait(CFG.SWITCH_GAP) then break end
+                ST.nextBuff = os.clock() + CFG.buffInterval
+                nextAttack = os.clock()
+            else
+                if ST.selectedDamageWarrior ~= nil and ST.selectedDamageWarrior ~= warrior then
+                    C.press(damageKey)
+                    ST.selectedDamageWarrior = warrior
+                    if not C.wait(CFG.SWITCH_GAP) then break end
+                end
+                if os.clock() >= nextAttack then
+                    C.press(CFG.ATTACK_KEY)
+                    nextAttack = os.clock() + CFG.attackGap
+                end
+            end
+            setStatus(string.format("Serang: sisa %d/%d | skill 2 lagi %.0f dtk",
+                #alive, total, math.max(0, ST.nextBuff - os.clock())))
+        else
+            WALK.step(walker, root, walkTarget, targetPosition)
+            if centered then
+                setStatus(string.format("Ke tengah %d mob (%.0f stud)", #alive, targetDistance))
+            else
+                setStatus(string.format("Kejar %s (%.0f stud) | sisa %d/%d", MOB.label(target), targetDistance, #alive, total))
+            end
+        end
+        task.wait()
+    end
+
+    C.holdW(false)
+    MARK.group(nil)
+
+    -- H. Hitung: mati / keluar area (dilewati sebentar) / kelamaan (dilewati)
+    local killed = 0
+    for _, mob in ipairs(group) do
+        if not MOB.alive(mob) then
+            killed += 1
+        elseif not AREA.inside(MOB.pos(mob)) then
+            MOB.skipped[mob] = os.clock() + CFG.AREA_OUT_SKIP
+        elseif timedOut then
+            MOB.skipped[mob] = os.clock() + CFG.SKIP_TIME
+        end
+    end
+    ST.kills += killed
+    if timedOut then
+        setStatus(string.format("Grup kelamaan: %d/%d mati, sisanya dilewati %d dtk", killed, total, CFG.SKIP_TIME))
+    end
+
+    -- I. Ambil drop (kecuali sedang kabur karena darah kritis)
+    if killed > 0 and not ST.forceRest then
+        DROP.collect()
+    end
+end
+
+-- ==========================================================
+-- PROFIL (tab SAVE): SEMUA settingan jadi 1 simpanan bernama + akun yang auto-load
+-- ==========================================================
+-- File auto_hunt_v2_profiles.json (dipakai bersama semua akun di PC ini):
+--   profiles = { [nama] = { settings, area, mobModes, prio, prioEnabled } }
+--   accounts = { [username huruf kecil] = nama profil }  <- auto-load saat script dijalankan
+-- Whitelist TIDAK masuk profil (berlaku untuk semua akun).
+local PROFILE = { file = "auto_hunt_v2_profiles.json", data = { profiles = {}, accounts = {} }, current = nil, dirty = false }
+do
+    local saved = FILE.load(PROFILE.file)
+    if saved then
+        PROFILE.data.profiles = type(saved.profiles) == "table" and saved.profiles or {}
+        PROFILE.data.accounts = type(saved.accounts) == "table" and saved.accounts or {}
+    end
+end
+function PROFILE.saveFile()
+    FILE.save(PROFILE.file, PROFILE.data)
+end
+-- Ada perubahan sejak profil terakhir dimuat / disimpan
+function PROFILE.touch()
+    if PROFILE.current then
+        PROFILE.dirty = true
+    end
+    if PROFILE.onChanged then
+        PROFILE.onChanged()
+    end
+end
+SET.exportArea = AREA.export
+SET.onChange = PROFILE.touch
+
+function PROFILE.capture()
+    local settings = {}
+    for key in pairs(SET.FIELDS) do
+        settings[key] = CFG[key]
+    end
+    for _, key in ipairs(SET.TOGGLES) do
+        settings[key] = CFG[key]
+    end
+    local modes, order = {}, {}
+    for mobType, mode in pairs(MOB.modes) do
+        modes[mobType] = mode
+    end
+    for i, mobType in ipairs(PRIO.order) do
+        order[i] = mobType
+    end
+    return {
+        settings = settings,
+        area = AREA.export(),
+        mobModes = modes,
+        prio = order,
+        prioEnabled = PRIO.enabled,
+        savedAt = os.date("%Y-%m-%d %H:%M"),
+    }
+end
+
+function PROFILE.apply(profile)
+    local settings = type(profile.settings) == "table" and profile.settings or {}
+    for key in pairs(SET.FIELDS) do
+        local value = tonumber(settings[key])
+        if SET.valid(key, value) then
+            CFG[key] = value
+        end
+    end
+    for _, key in ipairs(SET.TOGGLES) do
+        if settings[key] ~= nil and type(settings[key]) == type(CFG[key]) then
+            CFG[key] = settings[key]
+        end
+    end
+    AREA.import(profile.area)
+    if type(profile.mobModes) == "table" then
+        MOB.modes = {}
+        for mobType, mode in pairs(profile.mobModes) do
+            MOB.modes[mobType] = mode
+        end
+        MOB.saveModes()
+    end
+    if type(profile.prio) == "table" then
+        PRIO.order = {}
+        for _, mobType in ipairs(profile.prio) do
+            table.insert(PRIO.order, tostring(mobType))
+        end
+        PRIO.save()
+    end
+    if profile.prioEnabled ~= nil then
+        PRIO.enabled = profile.prioEnabled == true
+    end
+    PRIO.current = nil
+    ST.nextBuff = math.min(ST.nextBuff, os.clock() + CFG.buffInterval)
+    if PROFILE.onApplied then
+        PROFILE.onApplied() -- perbarui semua tampilan
+    end
+end
+
+-- Simpan settingan sekarang sebagai profil. accounts = daftar username yang auto-load profil ini
+function PROFILE.save(name, accounts)
+    PROFILE.data.profiles[name] = PROFILE.capture()
+    for _, username in ipairs(accounts) do
+        PROFILE.data.accounts[username:lower()] = name
+    end
+    PROFILE.saveFile()
+    PROFILE.current, PROFILE.dirty = name, false
+end
+function PROFILE.load(name)
+    local profile = PROFILE.data.profiles[name]
+    if type(profile) ~= "table" then
+        return false
+    end
+    PROFILE.apply(profile)
+    PROFILE.current, PROFILE.dirty = name, false
+    SET.save() -- jadi "terakhir dipakai" akun ini juga
+    PROFILE.dirty = false
+    return true
+end
+function PROFILE.remove(name)
+    PROFILE.data.profiles[name] = nil
+    for username, profileName in pairs(PROFILE.data.accounts) do
+        if profileName == name then
+            PROFILE.data.accounts[username] = nil
+        end
+    end
+    if PROFILE.current == name then
+        PROFILE.current = nil
+    end
+    PROFILE.saveFile()
+end
+function PROFILE.bind(username, name)
+    PROFILE.data.accounts[username:lower()] = name
+    PROFILE.saveFile()
+end
+function PROFILE.unbind(username)
+    PROFILE.data.accounts[username] = nil
+    PROFILE.saveFile()
+end
+function PROFILE.forMe()
+    return PROFILE.data.accounts[player.Name:lower()]
+end
+-- Akun-akun yang auto-load profil ini (teks)
+function PROFILE.accountsOf(name)
+    local list = {}
+    for username, profileName in pairs(PROFILE.data.accounts) do
+        if profileName == name then
+            table.insert(list, username)
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+-- ==========================================================
+-- UI
+-- ==========================================================
+local UI = { pages = {}, tabButtons = {}, order = 0, currentTab = nil, toggleUpdaters = {} }
+UI.COL = {
+    bg = Color3.fromRGB(22, 24, 30),
+    panel = Color3.fromRGB(30, 33, 41),
+    item = Color3.fromRGB(40, 44, 54),
+    stroke = Color3.fromRGB(62, 68, 84),
+    text = Color3.fromRGB(236, 238, 242),
+    dim = Color3.fromRGB(150, 156, 170),
+    accent = Color3.fromRGB(96, 156, 255),
+    green = Color3.fromRGB(36, 140, 76),
+    red = Color3.fromRGB(170, 48, 48),
+    orange = Color3.fromRGB(196, 128, 32),
+    blue = Color3.fromRGB(46, 104, 180),
+    gray = Color3.fromRGB(70, 74, 86),
+    purple = Color3.fromRGB(112, 80, 164),
+    wl = Color3.fromRGB(120, 190, 255),
+}
+UI.STATE = {
+    idle = { "SIAP", UI.COL.dim },
+    hunt = { "BERBURU", Color3.fromRGB(110, 220, 140) },
+    pause = { "PAUSE (PEMAIN)", Color3.fromRGB(255, 190, 80) },
+    rest = { "ISTIRAHAT", Color3.fromRGB(120, 190, 255) },
+}
+
+function UI.make(class, props, parent)
+    local object = Instance.new(class)
+    if object:IsA("GuiObject") then
+        object.BorderSizePixel = 0
+    end
+    for key, value in pairs(props) do
+        object[key] = value
+    end
+    if parent then
+        object.Parent = parent
+    end
+    return object
+end
+function UI.round(object, radius)
+    UI.make("UICorner", { CornerRadius = UDim.new(0, radius or 6) }, object)
+    return object
+end
+function UI.nextOrder()
+    UI.order += 1
+    return UI.order
+end
+function UI.connect(signal, fn)
+    table.insert(conns, signal:Connect(fn))
+end
+
+-- Geser window lewat "pegangan" (judul)
+function UI.dragBy(handle, target)
+    local dragging, startInput, startPosition = false, nil, nil
+    UI.connect(handle.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, startInput, startPosition = true, input.Position, target.Position
+        end
+    end)
+    UI.connect(UIS.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    UI.connect(UIS.InputChanged, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - startInput
+            target.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+-- ---------- Komponen isi tab ----------
+function UI.section(parent, title)
+    return UI.make("TextLabel", {
+        Size = UDim2.new(1, -6, 0, 24), BackgroundTransparency = 1, Text = title,
+        TextColor3 = UI.COL.accent, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
+        LayoutOrder = UI.nextOrder(),
+    }, parent)
+end
+function UI.note(parent, text, height)
+    return UI.make("TextLabel", {
+        Size = UDim2.new(1, -6, 0, height or 30), BackgroundTransparency = 1, Text = text,
+        TextColor3 = UI.COL.dim, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+        LayoutOrder = UI.nextOrder(),
+    }, parent)
+end
+function UI.info(parent, height)
+    local label = UI.make("TextLabel", {
+        Size = UDim2.new(1, -6, 0, height or 36), BackgroundColor3 = UI.COL.item, Text = "",
+        TextColor3 = UI.COL.text, Font = Enum.Font.GothamMedium, TextSize = 12, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = UI.nextOrder(),
+    }, parent)
+    UI.round(label, 6)
+    UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, label)
+    return label
+end
+function UI.button(parent, text, color, callback, height)
+    local button = UI.make("TextButton", {
+        Size = UDim2.new(1, -6, 0, height or 30), BackgroundColor3 = color, Text = text,
+        TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+        AutoButtonColor = true, LayoutOrder = UI.nextOrder(),
+    }, parent)
+    UI.round(button, 6)
+    if callback then
+        UI.connect(button.Activated, callback)
+    end
+    return button
+end
+-- Beberapa tombol berdampingan: defs = { { text, color, callback }, ... }
+function UI.buttonRow(parent, defs, height)
+    local row = UI.make("Frame", {
+        Size = UDim2.new(1, -6, 0, height or 30), BackgroundTransparency = 1, LayoutOrder = UI.nextOrder(),
+    }, parent)
+    local buttons = {}
+    local n = #defs
+    for i, def in ipairs(defs) do
+        local button = UI.make("TextButton", {
+            Size = UDim2.new(1 / n, i < n and -4 or 0, 1, 0),
+            Position = UDim2.new((i - 1) / n, i > 1 and 2 or 0, 0, 0),
+            BackgroundColor3 = def[2], Text = def[1], TextColor3 = Color3.fromRGB(255, 255, 255),
+            Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = true,
+        }, row)
+        UI.round(button, 6)
+        if def[3] then
+            UI.connect(button.Activated, def[3])
+        end
+        buttons[i] = button
+    end
+    return buttons, row
+end
+-- Tombol toggle: refresh() mengembalikan teks & warna
+function UI.toggle(parent, refresh, onClick)
+    local button = UI.button(parent, "", UI.COL.gray)
+    local function update()
+        local text, color = refresh()
+        button.Text = text
+        button.BackgroundColor3 = color
+    end
+    table.insert(UI.toggleUpdaters, update)
+    update()
+    UI.connect(button.Activated, function()
+        onClick()
+        update()
+        SET.save()
+    end)
+    return update
+end
+-- Kolom angka [label ........ kotak]. Disimpan per akun saat selesai diketik.
+function UI.field(parent, key, labelText)
+    local row = UI.make("Frame", {
+        Size = UDim2.new(1, -6, 0, 28), BackgroundTransparency = 1, LayoutOrder = UI.nextOrder(),
+    }, parent)
+    UI.make("TextLabel", {
+        Size = UDim2.new(1, -96, 1, 0), BackgroundTransparency = 1, Text = labelText,
+        TextColor3 = UI.COL.text, Font = Enum.Font.Gotham, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+    local box = UI.make("TextBox", {
+        Size = UDim2.new(0, 84, 0, 26), Position = UDim2.new(1, -86, 0, 1),
+        BackgroundColor3 = UI.COL.item, Text = tostring(CFG[key]), ClearTextOnFocus = false,
+        TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamMedium, TextSize = 13,
+    }, row)
+    UI.round(box, 5)
+    UI.make("UIStroke", { Color = UI.COL.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+    SET.boxes[key] = box
+    UI.connect(box.FocusLost, function()
+        local value = tonumber(box.Text)
+        if SET.valid(key, value) then
+            local old = CFG[key]
+            CFG[key] = value
+            SET.save()
+            if UI.onFieldChanged then
+                UI.onFieldChanged(key, old, value)
+            end
+        else
+            box.Text = tostring(CFG[key])
+            setStatus("Isi '" .. labelText .. "' tidak valid, dikembalikan")
+        end
+    end)
+    return box
+end
+function UI.textBox(parent, placeholder)
+    local box = UI.make("TextBox", {
+        Size = UDim2.new(1, -6, 0, 28), BackgroundColor3 = UI.COL.item, Text = "",
+        PlaceholderText = placeholder, ClearTextOnFocus = false, TextColor3 = Color3.fromRGB(255, 255, 255),
+        PlaceholderColor3 = UI.COL.dim, Font = Enum.Font.Gotham, TextSize = 12,
+        LayoutOrder = UI.nextOrder(),
+    }, parent)
+    UI.round(box, 5)
+    UI.make("UIStroke", { Color = UI.COL.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+    return box
+end
+-- Wadah daftar (tinggi otomatis)
+function UI.list(parent)
+    local frame = UI.make("Frame", {
+        Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1, LayoutOrder = UI.nextOrder(),
+    }, parent)
+    UI.make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
+    return frame
+end
+function UI.clearList(list)
+    for _, child in ipairs(list:GetChildren()) do
+        if child:IsA("GuiObject") then
+            child:Destroy()
+        end
+    end
+end
+-- Baris daftar: teks + tombol-tombol kecil di kanan. buttons = { { text, color, callback, width }, ... }
+function UI.listRow(list, text, textColor, buttons, order)
+    local row = UI.make("Frame", {
+        Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = UI.COL.item, LayoutOrder = order or 0,
+    }, list)
+    UI.round(row, 5)
+    local right = 4
+    for i = #(buttons or {}), 1, -1 do
+        local def = buttons[i]
+        local width = def[4] or 54
+        right += width
+        local button = UI.make("TextButton", {
+            Size = UDim2.new(0, width, 0, 22), Position = UDim2.new(1, -right, 0, 3),
+            BackgroundColor3 = def[2], Text = def[1], TextColor3 = Color3.fromRGB(255, 255, 255),
+            Font = Enum.Font.GothamBold, TextSize = 11,
+        }, row)
+        UI.round(button, 4)
+        if def[3] then
+            UI.connect(button.Activated, def[3])
+        end
+        right += 4
+    end
+    local label = UI.make("TextLabel", {
+        Size = UDim2.new(1, -(right + 10), 1, 0), Position = UDim2.new(0, 8, 0, 0),
+        BackgroundTransparency = 1, Text = text, TextColor3 = textColor or UI.COL.text,
+        Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+    return row, label
+end
+
+-- ---------- Window utama ----------
+UI.main = UI.make("Frame", {
+    Size = UDim2.new(0, 520, 0, 560), AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundColor3 = UI.COL.bg,
+}, gui)
+UI.round(UI.main, 12)
+UI.make("UIStroke", { Color = UI.COL.stroke, Thickness = 1 }, UI.main)
+
+do
+    local titleBar = UI.make("Frame", {
+        Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = UI.COL.panel, Active = true,
+    }, UI.main)
+    UI.round(titleBar, 12)
+    UI.make("TextLabel", {
+        Size = UDim2.new(1, -100, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
+        Text = "AUTO HUNT V2", TextColor3 = UI.COL.text, Font = Enum.Font.GothamBold, TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, titleBar)
+    UI.make("TextLabel", {
+        Size = UDim2.new(0, 200, 1, 0), Position = UDim2.new(0, 130, 0, 0), BackgroundTransparency = 1,
+        Text = "0 = start/stop  |  End = matikan", TextColor3 = UI.COL.dim, Font = Enum.Font.Gotham,
+        TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+    }, titleBar)
+    UI.minButton = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, -68, 0, 6), BackgroundColor3 = UI.COL.gray,
+        Text = "_", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 14,
+    }, titleBar), 5)
+    UI.exitButton = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, -36, 0, 6), BackgroundColor3 = UI.COL.red,
+        Text = "X", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+    }, titleBar), 5)
+    UI.dragBy(titleBar, UI.main)
+
+    -- Status bar
+    local statusBox = UI.round(UI.make("Frame", {
+        Size = UDim2.new(1, -20, 0, 60), Position = UDim2.new(0, 10, 0, 44), BackgroundColor3 = UI.COL.panel,
+    }, UI.main), 8)
+    UI.stateLabel = UI.make("TextLabel", {
+        Size = UDim2.new(0, 150, 0, 22), Position = UDim2.new(0, 10, 0, 4), BackgroundTransparency = 1,
+        Text = "SIAP", TextColor3 = UI.COL.dim, Font = Enum.Font.GothamBold, TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, statusBox)
+    UI.statsLabel = UI.make("TextLabel", {
+        Size = UDim2.new(1, -170, 0, 22), Position = UDim2.new(0, 160, 0, 4), BackgroundTransparency = 1,
+        Text = "", TextColor3 = UI.COL.text, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, statusBox)
+    UI.detailLabel = UI.make("TextLabel", {
+        Size = UDim2.new(1, -20, 0, 30), Position = UDim2.new(0, 10, 0, 26), BackgroundTransparency = 1,
+        Text = "", TextColor3 = UI.COL.dim, Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, statusBox)
+
+    -- Sidebar tab + START
+    UI.sidebar = UI.make("Frame", {
+        Size = UDim2.new(0, 104, 1, -124), Position = UDim2.new(0, 10, 0, 114), BackgroundTransparency = 1,
+    }, UI.main)
+    UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, UI.sidebar)
+    UI.startButton = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0, 104, 0, 48), Position = UDim2.new(0, 10, 1, -58), BackgroundColor3 = UI.COL.green,
+        Text = "START", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 15,
+    }, UI.main), 8)
+
+    -- Isi tab
+    UI.content = UI.round(UI.make("Frame", {
+        Size = UDim2.new(1, -134, 1, -124), Position = UDim2.new(0, 124, 0, 114),
+        BackgroundColor3 = UI.COL.panel,
+    }, UI.main), 8)
+end
+
+function UI.showTab(name)
+    UI.currentTab = name
+    for tabName, page in pairs(UI.pages) do
+        page.Visible = tabName == name
+        UI.tabButtons[tabName].BackgroundColor3 = tabName == name and UI.COL.blue or UI.COL.item
+    end
+    if UI.onTabShown then
+        UI.onTabShown(name)
+    end
+end
+function UI.page(name, order)
+    local page = UI.make("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, ScrollBarThickness = 4,
+        ScrollBarImageColor3 = UI.COL.stroke, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        CanvasSize = UDim2.new(0, 0, 0, 0), Visible = false,
+    }, UI.content)
+    UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+    UI.make("UIPadding", {
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 8),
+        PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 10),
+    }, page)
+    UI.pages[name] = page
+    local tab = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = UI.COL.item, Text = name,
+        TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+        LayoutOrder = order,
+    }, UI.sidebar), 6)
+    UI.tabButtons[name] = tab
+    UI.connect(tab.Activated, function()
+        UI.showTab(name)
+    end)
+    return page
+end
+
+-- ---------- Window kecil (minimize) ----------
+do
+    UI.mini = UI.round(UI.make("Frame", {
+        Size = UDim2.new(0, 280, 0, 96), AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 16), BackgroundColor3 = UI.COL.bg, Visible = false,
+    }, gui), 10)
+    UI.make("UIStroke", { Color = UI.COL.stroke, Thickness = 1 }, UI.mini)
+    local handle = UI.make("Frame", {
+        Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Active = true,
+    }, UI.mini)
+    UI.miniState = UI.make("TextLabel", {
+        Size = UDim2.new(1, -16, 1, 0), Position = UDim2.new(0, 10, 0, 2), BackgroundTransparency = 1,
+        Text = "AUTO HUNT V2", TextColor3 = UI.COL.text, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, handle)
+    UI.dragBy(handle, UI.mini)
+    UI.miniDetail = UI.make("TextLabel", {
+        Size = UDim2.new(1, -20, 0, 30), Position = UDim2.new(0, 10, 0, 26), BackgroundTransparency = 1,
+        Text = "", TextColor3 = UI.COL.dim, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    }, UI.mini)
+    UI.miniStop = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0.5, -14, 0, 28), Position = UDim2.new(0, 10, 1, -36), BackgroundColor3 = UI.COL.red,
+        Text = "STOP", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+    }, UI.mini), 6)
+    UI.miniOpen = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0.5, -14, 0, 28), Position = UDim2.new(0.5, 4, 1, -36), BackgroundColor3 = UI.COL.blue,
+        Text = "BUKA", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+    }, UI.mini), 6)
+end
+function UI.minimize(on)
+    UI.main.Visible = not on
+    UI.mini.Visible = on
+end
+
+-- ==========================================================
+-- TAB HUNT
+-- ==========================================================
+do
+    local page = UI.page("HUNT", 1)
+    UI.section(page, "MODE")
+    UI.toggle(page, function()
+        return CFG.singleTarget and "MODE: SINGLE TARGET (antrean)" or "MODE: MULTI TARGET (gerombolan)",
+            CFG.singleTarget and UI.COL.orange or UI.COL.blue
+    end, function()
+        CFG.singleTarget = not CFG.singleTarget
+    end)
+    UI.toggle(page, function()
+        return CFG.warriorMode and "CLASS: WARRIOR (skill 1, ke tengah)" or "CLASS: HOUND (skill 3, 4 arah)",
+            CFG.warriorMode and Color3.fromRGB(150, 50, 50) or Color3.fromRGB(60, 110, 60)
+    end, function()
+        CFG.warriorMode = not CFG.warriorMode
+    end)
+    UI.toggle(page, function()
+        return "HINDARI MOB DEKAT PEMAIN: " .. (CFG.avoidPlayerMobs and "ON" or "OFF"),
+            CFG.avoidPlayerMobs and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.avoidPlayerMobs = not CFG.avoidPlayerMobs
+    end)
+    UI.section(page, "SERANGAN")
+    UI.field(page, "attackGap", "Jeda E (dtk)")
+    UI.field(page, "huntTimeout", "Batas waktu per mob (dtk)")
+    UI.field(page, "groupRadius", "Radius gerombolan (stud)")
+    UI.field(page, "buffHold", "Tahan E skill 2 (dtk)")
+    UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
+    UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
+end
+
+-- ==========================================================
+-- TAB AREA
+-- ==========================================================
+do
+    local page = UI.page("AREA", 2)
+    UI.section(page, "AREA BERBURU")
+    UI.field(page, "areaRadius", "Radius area (stud)")
+    UI.buttonRow(page, {
+        { "SCAN AREA", UI.COL.green, function()
+            if AREA.scan() then
+                setStatus("Area di-scan: tengah = posisimu, radius " .. CFG.areaRadius)
+            else
+                setStatus("Karakter belum siap")
+            end
+            SET.save()
+            UI.refreshArea()
+        end },
+        { "HAPUS AREA", UI.COL.gray, function()
+            AREA.clear()
+            setStatus("Area dihapus: berburu di mana saja")
+            SET.save()
+            UI.refreshArea()
+        end },
+    })
+    UI.toggle(page, function()
+        return "SHOW AREA: " .. (AREA.show and "ON" or "OFF"), AREA.show and UI.COL.orange or UI.COL.gray
+    end, function()
+        AREA.show = not AREA.show
+        AREA.draw()
+    end)
+    UI.areaInfo = UI.info(page, 40)
+
+    UI.section(page, "SAFE AREA (ISTIRAHAT)")
+    UI.buttonRow(page, {
+        { "SAVE SAFE AREA", UI.COL.green, function()
+            if AREA.setSafe() then
+                setStatus("Safe area disimpan di posisimu")
+            end
+            SET.save()
+            UI.refreshArea()
+        end },
+        { "HAPUS SAFE", UI.COL.gray, function()
+            AREA.clearSafe()
+            SET.save()
+            UI.refreshArea()
+        end },
+    })
+    UI.safeInfo = UI.info(page, 40)
+    UI.field(page, "restHp", "Istirahat jika darah < (%)")
+    UI.field(page, "restFull", "Selesai jika darah >= (%)")
+    UI.field(page, "restMin", "Minimal istirahat (dtk)")
+    UI.field(page, "restMax", "Maksimal istirahat (dtk)")
+    UI.field(page, "restEvery", "Juga tiap N dtk (0 = mati)")
+    UI.button(page, "ISTIRAHAT SEKARANG (tes)", UI.COL.blue, function()
+        if ST.active then
+            ST.forceRest = "manual"
+            setStatus("Istirahat setelah target sekarang selesai")
+        else
+            setStatus("START dulu, baru tes istirahat")
+        end
+    end)
+    UI.note(page, "Darah < batas: target sekarang diselesaikan dulu, lalu jalan kaki ke safe area. "
+        .. "Darah < setengah batas: langsung tinggalkan pertarungan. 0% = istirahat pakai darah dimatikan.", 44)
+
+    UI.note(page, "Simpan area + safe area + semua settingan jadi satu profil di tab SAVE.", 30)
+end
+
+function UI.refreshArea()
+    if AREA.cur then
+        UI.areaInfo.Text = string.format("Area: aktif\nTengah (%.0f, %.0f) | radius %d stud",
+            AREA.cur.pos.X, AREA.cur.pos.Z, AREA.cur.r)
+        UI.areaInfo.TextColor3 = UI.COL.text
+    else
+        UI.areaInfo.Text = "Area: belum diset\n(berburu di mana saja)"
+        UI.areaInfo.TextColor3 = UI.COL.dim
+    end
+    if AREA.safe then
+        local fromCenter = AREA.cur and AREA.flatDist(AREA.safe, AREA.cur.pos)
+        UI.safeInfo.Text = string.format("Safe area: (%.0f, %.0f)\n%s", AREA.safe.X, AREA.safe.Z,
+            fromCenter and string.format("%.0f stud dari tengah area%s", fromCenter,
+                fromCenter > 300 and " (jauh, perjalanan lama)" or "") or "")
+        UI.safeInfo.TextColor3 = UI.COL.text
+    else
+        UI.safeInfo.Text = "Safe area: belum diset\n(istirahat di tempat)"
+        UI.safeInfo.TextColor3 = UI.COL.dim
+    end
+end
+
+-- ==========================================================
+-- TAB MOB (MOB LIST + jumlah)
+-- ==========================================================
+UI.MODE_INFO = {
+    off = { text = "Nonaktif", color = Color3.fromRGB(70, 74, 86) },
+    target = { text = "Incar", color = Color3.fromRGB(170, 40, 40) },
+    avoid = { text = "Hindari", color = Color3.fromRGB(190, 130, 20) },
+    optional = { text = "Opsional", color = Color3.fromRGB(40, 110, 170) },
+}
+UI.NEXT_MODE = { off = "target", target = "avoid", avoid = "optional", optional = "off" }
+UI.mobRows = {}
+do
+    local page = UI.page("MOB", 3)
+    UI.section(page, "MOB LIST (atas = prioritas)")
+    local tabs = UI.buttonRow(page, {
+        { "PRIORITY", UI.COL.blue },
+        { "NORMAL", UI.COL.item },
+    }, 26)
+    local function refreshTabs()
+        tabs[1].BackgroundColor3 = PRIO.enabled and UI.COL.blue or UI.COL.item
+        tabs[2].BackgroundColor3 = PRIO.enabled and UI.COL.item or UI.COL.blue
+    end
+    UI.refreshPrioTabs = refreshTabs
+    refreshTabs()
+    UI.connect(tabs[1].Activated, function()
+        PRIO.enabled = true
+        refreshTabs()
+        PROFILE.touch()
+    end)
+    UI.connect(tabs[2].Activated, function()
+        PRIO.enabled = false
+        PRIO.current = nil
+        refreshTabs()
+        PROFILE.touch()
+    end)
+    UI.note(page, "Klik mode: Nonaktif > Incar > Hindari > Opsional. Angka: total di map | di dalam area. "
+        .. "PRIORITY = jenis Incar paling atas yang ada di area dikejar duluan.", 44)
+    UI.mobList = UI.list(page)
+end
+
+function UI.mobRow(mobType)
+    local entry = UI.mobRows[mobType]
+    if entry then
+        return entry
+    end
+    local row = UI.make("Frame", {
+        Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = UI.COL.item, LayoutOrder = PRIO.indexOf(mobType),
+    }, UI.mobList)
+    UI.round(row, 5)
+    local function arrow(x, text, step)
+        local button = UI.round(UI.make("TextButton", {
+            Size = UDim2.new(0, 20, 0, 22), Position = UDim2.new(0, x, 0, 3), BackgroundColor3 = UI.COL.gray,
+            Text = text, TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+        }, row), 4)
+        UI.connect(button.Activated, function()
+            PRIO.move(mobType, step)
+            for otherType, other in pairs(UI.mobRows) do
+                other.row.LayoutOrder = PRIO.indexOf(otherType)
+            end
+            PROFILE.touch()
+        end)
+    end
+    arrow(4, "^", -1)
+    arrow(26, "v", 1)
+    local nameLabel = UI.make("TextLabel", {
+        Size = UDim2.new(1, -140, 1, 0), Position = UDim2.new(0, 52, 0, 0), BackgroundTransparency = 1,
+        Text = mobType, TextColor3 = UI.COL.text, Font = Enum.Font.Gotham, TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+    local modeButton = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0, 78, 0, 22), Position = UDim2.new(1, -82, 0, 3),
+        TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 11,
+    }, row), 4)
+    entry = { row = row, nameLabel = nameLabel, modeButton = modeButton }
+    UI.mobRows[mobType] = entry
+    local function refreshMode()
+        local info = UI.MODE_INFO[MOB.modes[mobType] or "off"]
+        modeButton.Text = info.text
+        modeButton.BackgroundColor3 = info.color
+    end
+    entry.refreshMode = refreshMode
+    refreshMode()
+    UI.connect(modeButton.Activated, function()
+        MOB.modes[mobType] = UI.NEXT_MODE[MOB.modes[mobType] or "off"]
+        refreshMode()
+        MOB.saveModes()
+        PROFILE.touch()
+    end)
+    return entry
+end
+
+-- Hitung jenis mob tiap 2 detik (total di map | di dalam area)
+task.spawn(function()
+    while ST.alive do
+        pcall(function()
+            local total, inArea = {}, {}
+            local folder = MOB.folder()
+            for _, container in ipairs(folder and folder:GetChildren() or {}) do
+                local mobType = MOB.typeOf(container)
+                if mobType then
+                    total[mobType] = (total[mobType] or 0) + 1
+                    if AREA.cur and MOB.alive(container) and AREA.inside(MOB.pos(container)) then
+                        inArea[mobType] = (inArea[mobType] or 0) + 1
+                    end
+                end
+            end
+            for mobType in pairs(total) do
+                UI.mobRow(mobType)
+            end
+            for mobType, entry in pairs(UI.mobRows) do
+                local current = PRIO.current == mobType and ST.active and "  [dikejar]" or ""
+                if AREA.cur then
+                    entry.nameLabel.Text = string.format("%s  %d | area %d%s", mobType, total[mobType] or 0,
+                        inArea[mobType] or 0, current)
+                else
+                    entry.nameLabel.Text = string.format("%s  %d%s", mobType, total[mobType] or 0, current)
+                end
+            end
+        end)
+        task.wait(2)
+    end
+end)
+
+-- ==========================================================
+-- TAB PEMAIN
+-- ==========================================================
+do
+    local page = UI.page("PEMAIN", 4)
+    UI.section(page, "PAUSE SAAT ADA PEMAIN")
+    UI.toggle(page, function()
+        return "PAUSE SAAT ADA PEMAIN: " .. (CFG.PAUSE_ON_PLAYER and "ON" or "OFF"),
+            CFG.PAUSE_ON_PLAYER and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.PAUSE_ON_PLAYER = not CFG.PAUSE_ON_PLAYER
+    end)
+    UI.field(page, "playerMargin", "Margin zona pemain (stud)")
+    UI.field(page, "approachTime", "Pause kalau di zona >= (dtk)")
+    UI.field(page, "mobNearPlayer", "Radius mob dekat pemain")
+    UI.zoneInfo = UI.info(page, 28)
+
+    UI.section(page, "WHITELIST (diabaikan)")
+    local wlBox = UI.textBox(page, "username untuk whitelist")
+    UI.button(page, "+ TAMBAH KE WHITELIST", UI.COL.green, function()
+        local name = wlBox.Text:match("^%s*(.-)%s*$")
+        if name == "" then
+            return
+        end
+        task.spawn(function()
+            local target = Players:FindFirstChild(name)
+            local ok, userId = true, target and target.UserId
+            if not userId then
+                ok, userId = pcall(function()
+                    return Players:GetUserIdFromNameAsync(name)
+                end)
+            end
+            if ok and userId then
+                WL.set[tostring(userId)] = name
+                WL.save()
+                wlBox.Text = ""
+                setStatus(name .. " masuk whitelist")
+            else
+                setStatus("Username '" .. name .. "' tidak ditemukan")
+            end
+            UI.refreshPlayers()
+        end)
+    end, 28)
+    UI.wlList = UI.list(page)
+
+    UI.section(page, "PEMAIN DI ZONA (klik WL = whitelist)")
+    UI.nearList = UI.list(page)
+end
+
+function UI.refreshPlayers()
+    UI.zoneInfo.Text = "Zona: " .. PLR.zoneText()
+
+    -- Daftar whitelist (semua, ada di server atau tidak)
+    UI.clearList(UI.wlList)
+    local ids = {}
+    for id in pairs(WL.set) do
+        table.insert(ids, id)
+    end
+    table.sort(ids, function(a, b)
+        return WL.set[a]:lower() < WL.set[b]:lower()
+    end)
+    if #ids == 0 then
+        UI.listRow(UI.wlList, "Whitelist kosong", UI.COL.dim, {})
+    end
+    for index, id in ipairs(ids) do
+        local online = Players:GetPlayerByUserId(tonumber(id) or 0) ~= nil
+        UI.listRow(UI.wlList,
+            string.format("%s  %s", WL.set[id], online and "(ada di server)" or "(tidak di server)"),
+            online and UI.COL.wl or UI.COL.dim,
+            { { "X", UI.COL.red, function()
+                WL.remove(id)
+                UI.refreshPlayers()
+            end, 26 } }, index)
+    end
+
+    -- Pemain di zona (termasuk whitelist, ditandai)
+    UI.clearList(UI.nearList)
+    local near = PLR.inZoneList(true)
+    if #near == 0 then
+        UI.listRow(UI.nearList, "Tidak ada pemain di zona", UI.COL.dim, {})
+    end
+    for index, entry in ipairs(near) do
+        local p = entry.player
+        local name = p.DisplayName ~= p.Name and (p.DisplayName .. " (@" .. p.Name .. ")") or p.Name
+        local since = PLR.nearSince[p]
+        local color = entry.whitelisted and UI.COL.wl
+            or entry.distance <= 25 and Color3.fromRGB(255, 110, 110)
+            or entry.distance <= 60 and Color3.fromRGB(255, 200, 100)
+            or UI.COL.text
+        UI.listRow(UI.nearList,
+            string.format("%s%.0f stud | %s%s", entry.whitelisted and "[WL] " or "", entry.distance, name,
+                since and string.format(" | %.0f dtk", os.clock() - since) or ""),
+            color,
+            { { entry.whitelisted and "UN-WL" or "WL", entry.whitelisted and UI.COL.gray or UI.COL.blue, function()
+                if p.Parent then
+                    WL.toggle(p)
+                end
+                UI.refreshPlayers()
+            end, 46 } }, index)
+    end
+end
+
+-- ==========================================================
+-- TAB DROP
+-- ==========================================================
+do
+    local page = UI.page("DROP", 5)
+    UI.section(page, "AMBIL DROP")
+    UI.toggle(page, function()
+        if CFG.collectMode == "all" then
+            return "COLLECT: SEMUA DROP", Color3.fromRGB(40, 110, 150)
+        end
+        return "COLLECT: DROP UTAMA SAJA", Color3.fromRGB(110, 84, 36)
+    end, function()
+        CFG.collectMode = CFG.collectMode == "all" and "main" or "all"
+    end)
+    UI.field(page, "dropWait", "Batas ambil 1 drop (dtk)")
+    UI.field(page, "dropRadius", "Radius ambil drop (stud)")
+    UI.section(page, "DROP UTAMA (selalu diambil & ditandai)")
+    for _, watch in ipairs(CFG.WATCH_DROPS) do
+        local label = UI.info(page, 24)
+        label.Text = watch.label
+        label.TextColor3 = watch.color -- warna sama dengan tanda di dunia
+    end
+    UI.note(page, "Drop utama juga diambil sebelum cari target berikutnya. "
+        .. "Drop di luar area (lebih dari " .. CFG.AREA_DROP_MARGIN .. " stud dari garis) tidak diambil.", 44)
+end
+
+-- ==========================================================
+-- TAB SAVE (profil)
+-- ==========================================================
+do
+    local page = UI.page("SAVE", 6)
+    UI.section(page, "PROFIL SEKARANG")
+    UI.profileInfo = UI.info(page, 44)
+
+    UI.section(page, "SIMPAN SEMUA SETTINGAN")
+    UI.profileNameBox = UI.textBox(page, "nama profil, misal: hound-hutanA")
+    UI.profileAccountBox = UI.textBox(page, "auto-load untuk akun: username, pisah koma (kosong = akun ini)")
+    UI.button(page, "SAVE PROFIL", UI.COL.green, function()
+        local name = UI.profileNameBox.Text:match("^%s*(.-)%s*$")
+        if name == "" then
+            setStatus("Isi nama profil dulu")
+            return
+        end
+        local accounts = {}
+        for username in UI.profileAccountBox.Text:gmatch("[^,%s]+") do
+            table.insert(accounts, (username:gsub("^@", "")))
+        end
+        if #accounts == 0 then
+            accounts = { player.Name }
+        end
+        local overwrite = PROFILE.data.profiles[name] ~= nil
+        PROFILE.save(name, accounts)
+        setStatus(string.format("Profil '%s' %s | auto-load: %s", name,
+            overwrite and "ditimpa" or "disimpan", table.concat(accounts, ", ")))
+        UI.refreshProfiles()
+    end, 34)
+    UI.note(page, "Isi profil: semua kolom & tombol ON/OFF, area + safe area, mode mob (Incar/Hindari/...) "
+        .. "dan urutan prioritas. Whitelist tidak ikut (berlaku untuk semua akun). "
+        .. "Nama yang sama = profil lama ditimpa.", 58)
+
+    UI.section(page, "DAFTAR PROFIL")
+    UI.profileList = UI.list(page)
+    UI.section(page, "AKUN -> PROFIL (auto-load saat script dijalankan)")
+    UI.accountList = UI.list(page)
+end
+
+function UI.refreshProfiles()
+    local mine = PROFILE.forMe()
+    UI.profileInfo.Text = string.format("Dipakai: %s%s\nAkun ini (@%s) auto-load: %s",
+        PROFILE.current or "(belum ada / settingan terakhir)",
+        PROFILE.dirty and "  * ada perubahan belum disimpan" or "",
+        player.Name, mine or "-")
+    UI.profileInfo.TextColor3 = PROFILE.dirty and Color3.fromRGB(255, 200, 100) or UI.COL.text
+
+    UI.clearList(UI.profileList)
+    local names = {}
+    for name in pairs(PROFILE.data.profiles) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    if #names == 0 then
+        UI.listRow(UI.profileList, "Belum ada profil", UI.COL.dim, {})
+    end
+    for index, name in ipairs(names) do
+        local profile = PROFILE.data.profiles[name]
+        local settings = type(profile.settings) == "table" and profile.settings or {}
+        local hasArea = type(profile.area) == "table" and profile.area.center ~= nil
+        local text = string.format("%s%s | %s %s%s", name == PROFILE.current and "> " or "", name,
+            settings.warriorMode and "WARRIOR" or "HOUND", settings.singleTarget and "SINGLE" or "MULTI",
+            hasArea and (" | area r" .. tostring(profile.area.r)) or "")
+        UI.listRow(UI.profileList, text, name == PROFILE.current and UI.COL.accent or UI.COL.text, {
+            { "MUAT", UI.COL.blue, function()
+                if ST.active then
+                    setStatus("STOP dulu sebelum muat profil")
+                    return
+                end
+                PROFILE.load(name)
+                UI.profileNameBox.Text = name
+                setStatus("Profil '" .. name .. "' dimuat")
+                UI.refreshProfiles()
+            end, 46 },
+            { "AKUN INI", UI.COL.purple, function()
+                PROFILE.bind(player.Name, name)
+                setStatus("Akun ini auto-load profil '" .. name .. "'")
+                UI.refreshProfiles()
+            end, 62 },
+            { "X", UI.COL.red, function()
+                PROFILE.remove(name)
+                setStatus("Profil '" .. name .. "' dihapus")
+                UI.refreshProfiles()
+            end, 26 },
+        }, index)
+    end
+
+    UI.clearList(UI.accountList)
+    local usernames = {}
+    for username in pairs(PROFILE.data.accounts) do
+        table.insert(usernames, username)
+    end
+    table.sort(usernames)
+    if #usernames == 0 then
+        UI.listRow(UI.accountList, "Belum ada akun yang diarahkan", UI.COL.dim, {})
+    end
+    for index, username in ipairs(usernames) do
+        local isMe = username == player.Name:lower()
+        UI.listRow(UI.accountList,
+            string.format("%s%s -> %s", isMe and "(ini) " or "", username, PROFILE.data.accounts[username]),
+            isMe and UI.COL.accent or UI.COL.text,
+            { { "X", UI.COL.red, function()
+                PROFILE.unbind(username)
+                UI.refreshProfiles()
+            end, 26 } }, index)
+    end
+end
+
+-- Setelah profil dimuat: semua tampilan disamakan dengan nilai baru
+function PROFILE.onApplied()
+    for key, box in pairs(SET.boxes) do
+        box.Text = tostring(CFG[key])
+    end
+    for _, update in ipairs(UI.toggleUpdaters) do
+        update()
+    end
+    if UI.refreshPrioTabs then
+        UI.refreshPrioTabs()
+    end
+    for mobType, entry in pairs(UI.mobRows) do
+        entry.row.LayoutOrder = PRIO.indexOf(mobType)
+        if entry.refreshMode then
+            entry.refreshMode()
+        end
+    end
+    UI.refreshArea()
+end
+function PROFILE.onChanged()
+    if UI.currentTab == "SAVE" then
+        UI.refreshProfiles()
+    end
+end
+
+-- ==========================================================
+-- START / STOP / MINIMIZE
+-- ==========================================================
+function UI.onFieldChanged(key, old, value)
+    if key == "buffInterval" and value ~= old then
+        ST.nextBuff = math.min(ST.nextBuff, os.clock() + value)
+    elseif key == "areaRadius" and AREA.cur then
+        AREA.cur.r = value
+        AREA.draw()
+        UI.refreshArea()
+    end
+end
+
+function UI.onTabShown(name)
+    if name == "PEMAIN" then
+        UI.refreshPlayers()
+    elseif name == "AREA" then
+        UI.refreshArea()
+    elseif name == "SAVE" then
+        UI.refreshProfiles()
+    end
+end
+
+function HUNT.start()
+    ST.active = true
+    ST.state = "hunt"
+    ST.lastRestAt = os.clock()
+    ST.forceRest = nil
+    setStatus("Mulai berburu")
+    UI.minimize(true) -- otomatis mengecil
+end
+
+function HUNT.stop(reason)
+    if ST.active then
+        warn("[Auto Hunt V2] berhenti: " .. tostring(reason or "tombol STOP / tombol 0"))
+    end
+    ST.active = false
+    ST.state = "idle"
+    ST.forceRest = nil
+    C.holdW(false)
+    MARK.group(nil)
+    setStatus(reason or "Berhenti")
+    UI.minimize(false) -- kembali ke window penuh
+end
+
+function HUNT.toggle()
+    if os.clock() - ST.lastToggle < 0.6 then
+        return -- anti dobel klik
+    end
+    ST.lastToggle = os.clock()
+    if ST.active then
+        HUNT.stop()
+    else
+        HUNT.start()
+    end
+end
+
+function HUNT.exit()
+    HUNT.stop("Script dimatikan")
+    ST.alive = false
+    for _, connection in ipairs(conns) do
+        connection:Disconnect()
+    end
+    if AREA.visual then
+        AREA.visual:Destroy()
+    end
+    gui:Destroy()
+    _G.StopAutoHuntV2 = nil
+end
+_G.StopAutoHuntV2 = HUNT.exit
+
+UI.connect(UI.startButton.Activated, HUNT.toggle)
+UI.connect(UI.miniStop.Activated, HUNT.toggle)
+UI.connect(UI.miniOpen.Activated, function()
+    UI.minimize(false)
+end)
+UI.connect(UI.minButton.Activated, function()
+    UI.minimize(true)
+end)
+UI.connect(UI.exitButton.Activated, HUNT.exit)
+UI.connect(UIS.InputBegan, function(input, gameProcessed)
+    if gameProcessed or UIS:GetFocusedTextBox() then
+        return
+    end
+    if input.KeyCode == Enum.KeyCode.Zero then
+        HUNT.toggle()
+    elseif input.KeyCode == Enum.KeyCode.End then
+        HUNT.exit()
+    end
+end)
+
+-- Tampilan status (window penuh + window kecil) diperbarui 4x per detik
+task.spawn(function()
+    local nextPlayerRefresh = 0
+    while ST.alive do
+        pcall(function()
+            local info = UI.STATE[ST.state] or UI.STATE.idle
+            local percent = HP.read()
+            local mana = MP.read()
+            local hpText = (percent and string.format("HP %d%%", math.floor(percent)) or "HP ?")
+                .. (mana and string.format(" MP %d%%", math.floor(mana)) or "")
+            local areaText = AREA.cur and string.format("area r%d", AREA.cur.r) or "tanpa area"
+            UI.stateLabel.Text = info[1]
+            UI.stateLabel.TextColor3 = info[2]
+            UI.statsLabel.Text = string.format("%s | Kill %d | Drop %d | %s", hpText, ST.kills, ST.picked, areaText)
+            local detail = ST.status
+            if ST.playerWarn and ST.state == "hunt" then
+                detail = detail .. "\n! " .. ST.playerWarn
+            end
+            UI.detailLabel.Text = detail
+            UI.startButton.Text = ST.active and "STOP" or "START"
+            UI.startButton.BackgroundColor3 = ST.active and UI.COL.red or UI.COL.green
+            UI.miniState.Text = string.format("%s  |  %s  |  Kill %d", info[1], hpText, ST.kills)
+            UI.miniState.TextColor3 = info[2]
+            UI.miniDetail.Text = detail
+            UI.miniStop.Text = ST.active and "STOP" or "START"
+            UI.miniStop.BackgroundColor3 = ST.active and UI.COL.red or UI.COL.green
+
+            -- Tab PEMAIN terbuka: daftar diperbarui tiap 1 detik
+            if UI.main.Visible and UI.currentTab == "PEMAIN" and os.clock() >= nextPlayerRefresh then
+                nextPlayerRefresh = os.clock() + 1
+                UI.refreshPlayers()
+            end
+            -- Saat tidak berburu, hitungan pemain di zona tetap jalan (untuk info)
+            if not ST.active then
+                PLR.stayingNear()
+            end
+        end)
+        task.wait(0.25)
+    end
+end)
+
+-- ==========================================================
+-- MULAI
+-- ==========================================================
+do
+    -- 1. Profil yang diarahkan ke akun ini, kalau ada
+    -- 2. Kalau tidak ada: settingan terakhir akun ini (termasuk area & safe area)
+    local mine = PROFILE.forMe()
+    if mine and PROFILE.load(mine) then
+        setStatus("Profil akun ini dimuat otomatis: '" .. mine .. "'")
+    else
+        if SET.savedArea then
+            AREA.import(SET.savedArea)
+            if SET.boxes.areaRadius then
+                SET.boxes.areaRadius.Text = tostring(CFG.areaRadius)
+            end
+        end
+        if mine then
+            setStatus("Profil '" .. mine .. "' tidak ditemukan, pakai settingan terakhir")
+        end
+    end
+end
+UI.showTab("HUNT")
+UI.refreshArea()
+
+-- Loop utama
+task.spawn(function()
+    while ST.alive do
+        if ST.active then
+            PLR.pauseIfNear()
+            local ok, err = pcall(HUNT.once)
+            if not ok then
+                C.holdW(false)
+                warn("[Auto Hunt V2] error: " .. tostring(err))
+                C.wait(1)
+            end
+        else
+            task.wait(0.2)
+        end
+    end
+end)
