@@ -123,6 +123,8 @@ local CFG = {
     restMin = 10,     -- minimal lama istirahat (detik)
     restMax = 90,     -- maksimal lama istirahat (detik)
     restEvery = 0,    -- juga istirahat tiap N detik (0 = mati)
+    restMp = 30,      -- istirahat kalau MP di bawah ini (%). 0 = mati
+    restMpFull = 90,  -- istirahat selesai kalau MP sudah segini (%)
     playerMargin = 50,
     approachTime = 20,
     mobNearPlayer = 200,
@@ -209,6 +211,7 @@ local SET = {
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
+        restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
@@ -1658,6 +1661,10 @@ function REST.need()
     if CFG.restHp > 0 and percent and percent < CFG.restHp then
         return string.format("darah %d%%", math.floor(percent))
     end
+    local mana = MP.read()
+    if CFG.restMp > 0 and mana and mana < CFG.restMp then
+        return string.format("MP %d%%", math.floor(mana))
+    end
     if CFG.restEvery > 0 and os.clock() - ST.lastRestAt >= CFG.restEvery then
         return "jadwal"
     end
@@ -1682,16 +1689,20 @@ function REST.run(reason)
         end
     end
     C.holdW(false)
-    -- 2. Diam sampai darah naik (minimal restMin detik, maksimal restMax detik)
+    -- 2. Diam sampai darah DAN MP naik (minimal restMin detik, maksimal restMax detik)
+    --    MP hanya ditunggu kalau istirahat MP aktif (restMp > 0) dan MP bisa dibaca
     local started = os.clock()
     while ST.active and ST.alive do
         local percent = HP.read() or 100
+        local mana = MP.read()
+        local mpReady = CFG.restMp <= 0 or not mana or mana >= CFG.restMpFull
         local elapsed = os.clock() - started
-        if (elapsed >= CFG.restMin and percent >= CFG.restFull) or elapsed >= CFG.restMax then
+        if (elapsed >= CFG.restMin and percent >= CFG.restFull and mpReady) or elapsed >= CFG.restMax then
             break
         end
-        setStatus(string.format("Istirahat (%s)%s: darah %d%% -> %d%% | %d/%d dtk",
+        setStatus(string.format("Istirahat (%s)%s: darah %d%% -> %d%%%s | %d/%d dtk",
             reason, AREA.safe and "" or " di tempat", math.floor(percent), CFG.restFull,
+            (CFG.restMp > 0 and mana) and string.format(" | MP %d%% -> %d%%", math.floor(mana), CFG.restMpFull) or "",
             math.floor(elapsed), CFG.restMax))
         if not C.wait(0.5) then
             break
@@ -2751,6 +2762,8 @@ do
     UI.field(page, "restFull", "Selesai jika darah >= (%)")
     UI.field(page, "restMin", "Minimal istirahat (dtk)")
     UI.field(page, "restMax", "Maksimal istirahat (dtk)")
+    UI.field(page, "restMp", "Istirahat jika MP < (%)")
+    UI.field(page, "restMpFull", "Selesai jika MP >= (%)")
     UI.field(page, "restEvery", "Juga tiap N dtk (0 = mati)")
     UI.button(page, "ISTIRAHAT SEKARANG (tes)", UI.COL.blue, function()
         if ST.active then
@@ -2760,8 +2773,9 @@ do
             setStatus("START dulu, baru tes istirahat")
         end
     end)
-    UI.note(page, "Darah < batas: target sekarang diselesaikan dulu, lalu jalan kaki ke safe area. "
-        .. "Darah < setengah batas: langsung tinggalkan pertarungan. 0% = istirahat pakai darah dimatikan.", 44)
+    UI.note(page, "Darah / MP < batas: target sekarang diselesaikan dulu, lalu jalan kaki ke safe area. "
+        .. "Selesai kalau darah DAN MP sudah di atas batas selesai (atau waktu maksimal habis). "
+        .. "Darah < setengah batas: langsung tinggalkan pertarungan. 0 = dimatikan.", 58)
 
     UI.note(page, "Simpan area + safe area + semua settingan jadi satu profil di tab SAVE.", 30)
 end
