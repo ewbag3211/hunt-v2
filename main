@@ -93,6 +93,11 @@ local CFG = {
     AIM_MIN_DIST = 2.5,        -- titik lebih dekat dari ini tidak dipakai untuk mengarahkan kamera
     AIM_MIN_GAP = 0.4,         -- jeda minimal antar putar kamera (detik)
 
+    -- Jalan memutari mob "Hindari"
+    AVOID_LOOKAHEAD = 35,      -- jalur sejauh ini ke depan yang dicek (stud)
+    AVOID_EXTRA = 6,           -- jarak tambahan dari batas hindari saat memutar (stud)
+    DETOUR_MAX = 4,            -- maksimal waktu menuju 1 titik putar (detik)
+
     -- Perjalanan jalan kaki (safe area / balik ke area)
     TRAVEL_MAX = 180,          -- batas waktu satu perjalanan (detik)
     STUCK_TIME = 2,            -- tidak bergerak selama ini = dianggap nyangkut
@@ -107,6 +112,7 @@ local CFG = {
     groupRadius = 30,
     buffHold = 4,
     buffInterval = 75,
+    avoidWalk = 20,    -- jalan memutar kalau jalur lewat sedekat ini dari mob "Hindari" (stud). 0 = mati
     preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
     areaMinMobs = 3,   -- MULTI AREA: mob incar di area aktif < ini = pindah area
     areaMinStay = 30,  -- minimal di satu area sebelum boleh pindah (detik)
@@ -199,7 +205,7 @@ local SET = {
     boxes = {},
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
-        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -714,8 +720,68 @@ function MOB.folder()
     local mobs = workspace:FindFirstChild("Mobs")
     return mobs and mobs:FindFirstChild("Active")
 end
+-- Jenis mob dari nama. Pola utama: Monster_<Jenis>_<id>.
+-- Nama lain (misal Boss_Golem_12 / EliteWolf): dipakai apa adanya tanpa id angka di belakang.
 function MOB.typeOf(container)
-    return container.Name:match("^Monster_(.+)_[^_]+$")
+    local name = container.Name
+    local mobType = name:match("^Monster_(.+)_[^_]+$")
+    if mobType then
+        return mobType
+    end
+    if not container:IsA("Model") then
+        return nil
+    end
+    mobType = name:gsub("_%d+$", ""):gsub("^Monster_", "")
+    return mobType ~= "" and mobType or nil
+end
+
+-- SEMUA mob di workspace.Mobs: folder Active + folder lain (misal Boss / Elite) + model langsung.
+-- Dipakai untuk HINDARI, Opsional dan MOB LIST. Target "Incar" tetap hanya dari folder Active.
+MOB.SKIP_FOLDERS = { inactive = true, dead = true, pool = true, despawn = true, cache = true, spawners = true }
+function MOB.all()
+    local list = {}
+    local mobs = workspace:FindFirstChild("Mobs")
+    for _, child in ipairs(mobs and mobs:GetChildren() or {}) do
+        if child:IsA("Folder") then
+            if not MOB.SKIP_FOLDERS[child.Name:lower()] then
+                for _, container in ipairs(child:GetChildren()) do
+                    table.insert(list, container)
+                end
+            end
+        elseif child:IsA("Model") then
+            table.insert(list, child)
+        end
+    end
+    return list
+end
+
+-- Cetak isi workspace.Mobs ke F9 (+ salin), untuk cek mob yang tidak terdeteksi
+function MOB.dump()
+    local lines = { "[Auto Hunt V2] isi workspace.Mobs:" }
+    local mobs = workspace:FindFirstChild("Mobs")
+    if not mobs then
+        table.insert(lines, "  workspace.Mobs TIDAK ADA")
+    end
+    for _, child in ipairs(mobs and mobs:GetChildren() or {}) do
+        local children = child:GetChildren()
+        table.insert(lines, string.format("  %s (%s) isi %d%s", child.Name, child.ClassName, #children,
+            child:IsA("Folder") and MOB.SKIP_FOLDERS[child.Name:lower()] and " [diabaikan]" or ""))
+        local seen = {}
+        for _, container in ipairs(children) do
+            local key = container.ClassName .. ":" .. (container.Name:gsub("%d+", "#"))
+            if not seen[key] then
+                seen[key] = true
+                table.insert(lines, string.format("    - %s (%s) -> jenis: %s", container.Name, container.ClassName,
+                    tostring(MOB.typeOf(container))))
+            end
+        end
+    end
+    local text = table.concat(lines, "\n")
+    print(text)
+    pcall(function()
+        setclipboard(text)
+    end)
+    return #lines
 end
 function MOB.id(container)
     return container.Name:match("_([^_]+)$") or "?"
@@ -782,8 +848,7 @@ end
 -- Posisi mob "Hindari" + posisi pemain lain (bukan whitelist)
 function MOB.avoidInfo()
     local info = { mobs = {}, players = {} }
-    local folder = MOB.folder()
-    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+    for _, container in ipairs(MOB.all()) do
         local mobType = MOB.typeOf(container)
         if mobType and MOB.modes[mobType] == "avoid" then
             local position = MOB.pos(container)
@@ -802,13 +867,18 @@ function MOB.avoidInfo()
     return info
 end
 
+-- Filter "mob dekat pemain" aktif? Ikut MATI kalau PAUSE SAAT ADA PEMAIN dimatikan
+function MOB.avoidPlayersActive()
+    return CFG.avoidPlayerMobs and CFG.PAUSE_ON_PLAYER
+end
+
 function MOB.nearAvoided(position, info)
     for _, avoid in ipairs(info.mobs) do
         if (avoid - position).Magnitude <= CFG.AVOID_RADIUS then
             return true
         end
     end
-    if CFG.avoidPlayerMobs then
+    if MOB.avoidPlayersActive() then
         for _, playerPosition in ipairs(info.players) do
             if (playerPosition - position).Magnitude <= CFG.mobNearPlayer then
                 return true
@@ -934,9 +1004,8 @@ MOB.DIRECTION_TEXT = { front = "depan", right = "kanan", left = "kiri", back = "
 
 -- Mob "Opsional" terdekat dalam OPTIONAL_RADIUS (jarak atau nil)
 function MOB.nearestOptional(position)
-    local folder = MOB.folder()
     local best = nil
-    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+    for _, container in ipairs(MOB.all()) do
         local mobType = MOB.typeOf(container)
         if mobType and MOB.modes[mobType] == "optional" and MOB.alive(container) then
             local mobPosition = MOB.pos(container)
@@ -1069,8 +1138,90 @@ function WALK.new()
     return { waypoints = nil, index = 1, nextCheck = 0, target = nil }
 end
 
+-- Posisi mob "Hindari" (semua folder)
+function WALK.dangerList()
+    local list = {}
+    for _, container in ipairs(MOB.all()) do
+        local mobType = MOB.typeOf(container)
+        if mobType and MOB.modes[mobType] == "avoid" and MOB.alive(container) then
+            local position = MOB.pos(container)
+            if position then
+                table.insert(list, position)
+            end
+        end
+    end
+    return list
+end
+
+-- Jarak datar titik p ke garis a-b
+function WALK.segmentDistance(p, a, b)
+    local ab, ap = (b - a) * FLAT, (p - a) * FLAT
+    local lengthSq = ab:Dot(ab)
+    local t = lengthSq > 0 and math.clamp(ap:Dot(ab) / lengthSq, 0, 1) or 0
+    return (ap - ab * t).Magnitude
+end
+
+-- Mob "Hindari" di jalur depan (sampai AVOID_LOOKAHEAD stud)? Hasil: posisi mob, arah jalur di situ
+function WALK.dangerAhead(walker, root, goal)
+    local radius = CFG.avoidWalk
+    if radius <= 0 then
+        return nil
+    end
+    local dangers = WALK.dangerList()
+    if #dangers == 0 then
+        return nil
+    end
+    local from, travelled = root.Position, 0
+    for i = walker.index, #walker.waypoints do
+        local to = walker.waypoints[i].position
+        local length = ((to - from) * FLAT).Magnitude
+        if length > 0.1 then
+            if travelled + length > CFG.AVOID_LOOKAHEAD then
+                to = from + (to - from) * ((CFG.AVOID_LOOKAHEAD - travelled) / length)
+            end
+            for _, danger in ipairs(dangers) do
+                -- Tujuan sendiri dekat mob hindari = tidak bisa dihindari, biarkan
+                if AREA.flatDist(danger, goal) > radius
+                    and WALK.segmentDistance(danger, from, to) < radius then
+                    return danger, C.flatDir(from, to)
+                end
+            end
+            travelled += length
+            if travelled >= CFG.AVOID_LOOKAHEAD then
+                break
+            end
+        end
+        from = to
+    end
+    return nil
+end
+
+-- Titik putar: di samping mob (sisi yang menjauh), sedikit melewati mob
+function WALK.detourPoint(root, danger, direction)
+    direction = direction or C.flatDir(root.Position, danger) or Vector3.new(0, 0, 1)
+    local side = Vector3.new(-direction.Z, 0, direction.X)
+    if side:Dot((root.Position - danger) * FLAT) < 0 then
+        side = -side
+    end
+    local distance = CFG.avoidWalk + CFG.AVOID_EXTRA
+    return danger + side * distance + direction * (distance * 0.5)
+end
+
 -- 1 langkah jalan (dipanggil tiap frame)
 function WALK.step(walker, root, target, targetPosition)
+    -- Sedang memutari mob "Hindari"
+    if walker.detour then
+        local d = ((walker.detour - root.Position) * FLAT).Magnitude
+        if d < CFG.WAYPOINT_REACHED or os.clock() > walker.detourUntil then
+            walker.detour = nil
+            walker.waypoints = nil -- hitung jalur baru dari sini
+        else
+            C.turnIfNeeded(root, walker.detour, "putari mob hindari")
+            C.holdW(true)
+            return
+        end
+    end
+
     local pathEnd = walker.waypoints and walker.waypoints[#walker.waypoints].position
     if walker.target ~= target or not walker.waypoints
         or (pathEnd - targetPosition).Magnitude > CFG.REPATH_DISTANCE then
@@ -1099,6 +1250,15 @@ function WALK.step(walker, root, target, targetPosition)
 
     if os.clock() >= walker.nextCheck then
         walker.nextCheck = os.clock() + CFG.CHECK_GAP
+        -- Ada mob "Hindari" di jalur depan: belok memutarinya
+        local danger, direction = WALK.dangerAhead(walker, root, targetPosition)
+        if danger then
+            walker.detour = WALK.detourPoint(root, danger, direction)
+            walker.detourUntil = os.clock() + CFG.DETOUR_MAX
+            C.aim(root, walker.detour, "putari mob hindari", true)
+            C.holdW(true)
+            return
+        end
         C.turnIfNeeded(root, point.position, "koreksi arah jalan")
         -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
         if os.clock() >= ST.nextOptionalHit and MOB.nearestOptional(root.Position) then
@@ -1694,6 +1854,19 @@ function HUNT.once()
         lead, distance = MOB.bestLead(rootPart.Position)
     end
     if not lead then
+        -- Ada mob incar, tapi semua dicoret karena dekat pemain lain? Beri tahu jelas
+        local blocked = 0
+        if MOB.avoidPlayersActive() then
+            CFG.avoidPlayerMobs = false
+            blocked = #MOB.candidates(true)
+            CFG.avoidPlayerMobs = true
+        end
+        if blocked > 0 then
+            setStatus(string.format("%d mob incar dilewati: dalam %d stud dari pemain lain "
+                .. "(kecilkan 'Radius mob dekat pemain' / matikan HINDARI MOB DEKAT PEMAIN)", blocked, CFG.mobNearPlayer))
+            C.wait(CFG.EMPTY_WAIT)
+            return
+        end
         -- Tidak ada mob: tunggu di tengah area (berhenti jalan kalau mob muncul)
         if AREA.cur and AREA.flatDist(rootPart.Position, AREA.cur.pos) > 12 then
             WALK.travel(AREA.cur.pos, "Tidak ada mob di area, ke tengah area", 10, 60, function()
@@ -1755,7 +1928,7 @@ function HUNT.once()
             return true
         end
         -- Target didekati pemain lain: tinggalkan grup
-        if CFG.avoidPlayerMobs and os.clock() >= nextStealCheck then
+        if MOB.avoidPlayersActive() and os.clock() >= nextStealCheck then
             nextStealCheck = os.clock() + 0.5
             local info = MOB.avoidInfo()
             for _, mob in ipairs(group) do
@@ -2491,6 +2664,9 @@ do
         CFG.warriorMode = not CFG.warriorMode
     end)
     UI.toggle(page, function()
+        if not CFG.PAUSE_ON_PLAYER then
+            return "HINDARI MOB DEKAT PEMAIN: OFF (ikut pause OFF)", UI.COL.gray
+        end
         return "HINDARI MOB DEKAT PEMAIN: " .. (CFG.avoidPlayerMobs and "ON" or "OFF"),
             CFG.avoidPlayerMobs and UI.COL.green or UI.COL.gray
     end, function()
@@ -2674,6 +2850,12 @@ do
     UI.note(page, "Klik mode: Nonaktif > Incar > Hindari > Opsional. Angka: total di map | di dalam area. "
         .. "PRIORITY = jenis Incar paling atas yang ada di area dikejar duluan.", 44)
     UI.mobList = UI.list(page)
+    UI.field(page, "avoidWalk", "Jalan memutari Hindari (stud)")
+    UI.note(page, "Jalur yang lewat sedekat ini dari mob Hindari dibelokkan memutar. 0 = mati.", 30)
+    UI.button(page, "CEK FOLDER MOB (F9 + salin)", UI.COL.gray, function()
+        local count = MOB.dump()
+        setStatus(string.format("Isi workspace.Mobs dicetak di F9 (%d baris) & disalin", count))
+    end, 28)
 end
 
 function UI.mobRow(mobType)
@@ -2732,8 +2914,7 @@ task.spawn(function()
     while ST.alive do
         pcall(function()
             local total, inArea = {}, {}
-            local folder = MOB.folder()
-            for _, container in ipairs(folder and folder:GetChildren() or {}) do
+            for _, container in ipairs(MOB.all()) do
                 local mobType = MOB.typeOf(container)
                 if mobType then
                     total[mobType] = (total[mobType] or 0) + 1
@@ -2770,10 +2951,15 @@ do
             CFG.PAUSE_ON_PLAYER and UI.COL.green or UI.COL.gray
     end, function()
         CFG.PAUSE_ON_PLAYER = not CFG.PAUSE_ON_PLAYER
+        PLR.nearSince = {}
+        for _, update in ipairs(UI.toggleUpdaters) do
+            update() -- tombol HINDARI MOB DEKAT PEMAIN di tab HUNT ikut berubah
+        end
     end)
     UI.field(page, "playerMargin", "Margin zona pemain (stud)")
     UI.field(page, "approachTime", "Pause kalau di zona >= (dtk)")
     UI.field(page, "mobNearPlayer", "Radius mob dekat pemain")
+    UI.note(page, "PAUSE OFF = filter 'mob dekat pemain' ikut mati: semua mob di area tetap diburu walau ada pemain.", 30)
     UI.zoneInfo = UI.info(page, 28)
 
     UI.section(page, "WHITELIST (diabaikan)")
