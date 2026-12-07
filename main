@@ -86,6 +86,8 @@ local CFG = {
     AREA_OUT_SKIP = 15,        -- mob yang kabur keluar area dilewati selama ini (detik)
     AREA_RETURN_RATIO = 0.7,   -- keluar area: jalan balik sampai sedalam ini (x radius) dari tengah
     AREA_DROP_MARGIN = 15,     -- drop boleh diambil sampai sejauh ini di luar garis area
+    AREA_CHASE_MARGIN = 10,    -- target yang sudah dikejar baru ditinggal kalau lewat garis sejauh ini
+                               -- (mob di pinggir area tidak bolak-balik masuk/keluar)
     AREA_OUTSIDE_MARGIN = 25,  -- karakter baru dianggap "di luar area" kalau lewat garis sejauh ini
                                -- (supaya tidak bolak-balik saat melawan mob di pinggir area)
 
@@ -125,6 +127,7 @@ local CFG = {
     restEvery = 0,    -- juga istirahat tiap N detik (0 = mati)
     restMp = 30,      -- istirahat kalau MP di bawah ini (%). 0 = mati
     restMpFull = 90,  -- istirahat selesai kalau MP sudah segini (%)
+    restNearRadius = 20, -- mode DADAKAN: mob dalam radius ini dihabisi dulu sebelum istirahat (stud)
     playerMargin = 50,
     approachTime = 20,
     mobNearPlayer = 200,
@@ -136,6 +139,7 @@ local CFG = {
     warriorMode = false,
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
+    mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
 }
 
 -- Mode awal tiap jenis mob ("target" = Incar, "avoid" = Hindari). Pilihan di MOB LIST disimpan.
@@ -211,11 +215,11 @@ local SET = {
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
-        restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 },
+        restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 }, restNearRadius = { min = 5 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
-    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER" },
+    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -543,6 +547,21 @@ function AREA.draw()
     AREA.visual = folder
 end
 
+-- Nomor area tempat karakter berdiri (area aktif didahulukan). nil = di luar semua area
+function AREA.indexAt(position)
+    if AREA.cur and AREA.flatDist(position, AREA.cur.pos) <= AREA.cur.r then
+        return AREA.index
+    end
+    local best, bestDistance = nil, math.huge
+    for index, area in ipairs(AREA.list) do
+        local distance = AREA.flatDist(position, area.pos)
+        if distance <= area.r and distance < bestDistance then
+            best, bestDistance = index, distance
+        end
+    end
+    return best
+end
+
 function AREA.setActive(index)
     AREA.index = AREA.list[index] and index or nil
     AREA.cur = AREA.index and AREA.list[AREA.index] or nil
@@ -814,7 +833,7 @@ function MOB.alive(container)
 end
 -- Masih hidup DAN masih di dalam area
 function MOB.aliveInArea(container)
-    return MOB.alive(container) and AREA.inside(MOB.pos(container))
+    return MOB.alive(container) and AREA.inside(MOB.pos(container), CFG.AREA_CHASE_MARGIN)
 end
 -- Darah mob (Humanoid, atau atribut Health/HP). nil = tidak bisa dibaca
 function MOB.health(container)
@@ -1663,7 +1682,7 @@ function REST.need()
     end
     local mana = MP.read()
     if CFG.restMp > 0 and mana and mana < CFG.restMp then
-        return string.format("MP %d%%", math.floor(mana))
+        return string.format("MP %d%%", math.floor(mana)), "mp"
     end
     if CFG.restEvery > 0 and os.clock() - ST.lastRestAt >= CFG.restEvery then
         return "jadwal"
@@ -1675,6 +1694,105 @@ function REST.emergency()
     local percent = HP.read()
     return CFG.restHp > 0 and percent ~= nil and percent > 0 and percent < CFG.restHp * CFG.EMERGENCY_FACTOR
 end
+-- Mob hidup terdekat dalam radius (bukan Nonaktif). Hasil: mob, posisi, jarak, adaMobHindari
+function REST.nearbyMob(root, radius)
+    local best, bestPosition, bestDistance, danger = nil, nil, math.huge, false
+    for _, container in ipairs(MOB.all()) do
+        local mobType = MOB.typeOf(container)
+        local mode = mobType and MOB.modes[mobType]
+        if mode and mode ~= "off" and MOB.alive(container) then
+            local position = MOB.pos(container)
+            local distance = position and AREA.flatDist(position, root.Position)
+            if distance and distance <= radius then
+                if mode == "avoid" then
+                    danger = true
+                elseif distance < bestDistance then
+                    best, bestPosition, bestDistance = container, position, distance
+                end
+            end
+        end
+    end
+    return best, bestPosition, bestDistance, danger
+end
+
+-- MODE DADAKAN (MP): tetap di tempat. Mob di sekitar dihabisi dulu (skill damage + spam E),
+-- lalu diam di situ sampai MP (dan darah) naik. Mob datang saat istirahat = dilawan lagi.
+-- Ada mob HINDARI di sekitar = pakai mode NORMAL (ke safe area).
+function REST.runInPlace(reason)
+    ST.state = "rest"
+    MARK.group(nil)
+    local warrior = CFG.warriorMode
+    local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
+    local walker = WALK.new()
+    local nextAttack = 0
+    local restStarted = nil
+    local started = os.clock()
+    while ST.active and ST.alive do
+        local _, root = C.get()
+        if not root then
+            break
+        end
+        local mob, position, distance, danger = REST.nearbyMob(root, CFG.restNearRadius)
+        if danger then
+            print("[Auto Hunt V2] istirahat dadakan: ada mob Hindari di sekitar, pindah ke mode normal")
+            C.holdW(false)
+            REST.run(reason .. ", ada mob hindari")
+            return
+        end
+        if mob then
+            -- 1. Habisi mob sekitar
+            restStarted = nil
+            MARK.group({ mob }, mob)
+            if distance > CFG.ATTACK_RANGE and (ST.wHeld or distance > CFG.CHASE_RANGE) then
+                WALK.step(walker, root, mob, position)
+                setStatus(string.format("MP rendah (%s): habisi mob sekitar %s (%.0f stud)", reason, MOB.label(mob), distance))
+            else
+                if ST.wHeld then
+                    C.holdW(false)
+                end
+                walker.waypoints = nil
+                C.turnIfNeeded(root, position, "dadakan hadap mob")
+                if ST.selectedDamageWarrior ~= warrior then
+                    C.press(damageKey)
+                    ST.selectedDamageWarrior = warrior
+                end
+                if os.clock() >= nextAttack then
+                    C.press(CFG.ATTACK_KEY)
+                    nextAttack = os.clock() + CFG.attackGap
+                end
+                setStatus(string.format("MP rendah (%s): serang %s dulu, lalu istirahat di sini", reason, MOB.label(mob)))
+            end
+            task.wait()
+        else
+            -- 2. Tidak ada mob sekitar: istirahat di tempat
+            C.holdW(false)
+            MARK.group(nil)
+            restStarted = restStarted or os.clock()
+            local resting = os.clock() - restStarted
+            local percent = HP.read() or 100
+            local mana = MP.read()
+            local mpReady = not mana or mana >= CFG.restMpFull
+            local hpReady = CFG.restHp <= 0 or percent >= CFG.restFull
+            if (resting >= CFG.restMin and mpReady and hpReady) or os.clock() - started >= CFG.restMax then
+                break
+            end
+            setStatus(string.format("Istirahat dadakan (%s): MP %s%% -> %d%% | darah %d%% | %d/%d dtk",
+                reason, mana and tostring(math.floor(mana)) or "?", CFG.restMpFull, math.floor(percent),
+                math.floor(os.clock() - started), CFG.restMax))
+            if not C.wait(0.3) then
+                break
+            end
+        end
+    end
+    C.holdW(false)
+    MARK.group(nil)
+    ST.lastRestAt = os.clock()
+    ST.forceRest = nil
+    if ST.active then
+        ST.state = "hunt"
+    end
+end
+
 function REST.run(reason)
     ST.state = "rest"
     C.holdW(false)
@@ -1824,9 +1942,13 @@ function HUNT.once()
     end
 
     -- A. Perlu istirahat? (dicek di antara target: target sebelumnya sudah selesai)
-    local restReason = REST.need()
+    local restReason, restKind = REST.need()
     if restReason then
-        REST.run(restReason)
+        if restKind == "mp" and CFG.mpRestMode == "dadakan" then
+            REST.runInPlace(restReason)
+        else
+            REST.run(restReason)
+        end
         return
     end
 
@@ -1835,7 +1957,21 @@ function HUNT.once()
         return
     end
 
-    -- B. Karakter di luar area (misal habis menjauhi pemain): jalan balik ke dalam dulu
+    -- B. Mob hanya diburu di area yang SEDANG DITEMPATI: kalau karakter berdiri di area lain
+    --    (multi area), area itu yang jadi aktif (bukan jalan balik ke area lama)
+    if #AREA.list >= 2 then
+        local here = AREA.indexAt(rootPart.Position)
+        if here and here ~= AREA.index then
+            print(string.format("[Auto Hunt V2] karakter ada di area %d, area aktif diganti (dari %s)", here, tostring(AREA.index)))
+            AREA.setActive(here)
+            AREA.arrivedAt = os.clock()
+            QUEUE.list = {}
+            if AREA.onChanged then
+                pcall(AREA.onChanged)
+            end
+        end
+    end
+    -- B2. Karakter di luar area (misal habis menjauhi pemain): jalan balik ke dalam dulu
     if AREA.cur and not AREA.inside(rootPart.Position, CFG.AREA_OUTSIDE_MARGIN) then
         WALK.travel(AREA.cur.pos, "Di luar area, kembali", AREA.cur.r * CFG.AREA_RETURN_RATIO, CFG.TRAVEL_MAX)
         return
@@ -2107,7 +2243,8 @@ function HUNT.once()
     for _, mob in ipairs(group) do
         if not MOB.alive(mob) then
             killed += 1
-        elseif not AREA.inside(MOB.pos(mob)) then
+        elseif not AREA.inside(MOB.pos(mob), CFG.AREA_CHASE_MARGIN) then
+            print("[Auto Hunt V2] " .. MOB.label(mob) .. " keluar area, ditinggal " .. CFG.AREA_OUT_SKIP .. " dtk")
             MOB.skipped[mob] = os.clock() + CFG.AREA_OUT_SKIP
         elseif timedOut then
             MOB.skipped[mob] = os.clock() + CFG.SKIP_TIME
@@ -2764,6 +2901,15 @@ do
     UI.field(page, "restMax", "Maksimal istirahat (dtk)")
     UI.field(page, "restMp", "Istirahat jika MP < (%)")
     UI.field(page, "restMpFull", "Selesai jika MP >= (%)")
+    UI.toggle(page, function()
+        if CFG.mpRestMode == "dadakan" then
+            return "ISTIRAHAT MP: DADAKAN (di tempat)", UI.COL.purple
+        end
+        return "ISTIRAHAT MP: NORMAL (ke safe area)", UI.COL.blue
+    end, function()
+        CFG.mpRestMode = CFG.mpRestMode == "dadakan" and "normal" or "dadakan"
+    end)
+    UI.field(page, "restNearRadius", "Dadakan: habisi mob dalam (stud)")
     UI.field(page, "restEvery", "Juga tiap N dtk (0 = mati)")
     UI.button(page, "ISTIRAHAT SEKARANG (tes)", UI.COL.blue, function()
         if ST.active then
