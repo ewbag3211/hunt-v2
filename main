@@ -11,8 +11,7 @@
 --                 berikutnya (area lama cooldown dulu). Jalan antar area tidak pause karena pemain.
 --   * SAVE      : tab SAVE, semua settingan jadi 1 profil + akun mana yang auto-load.
 --   * SKILL 2   : dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < N detik.
---   * SENJATA   : sedang serang tapi darah mob tidak berkurang N detik = tekan Q.
---                 Habis mati: tunggu darah penuh > Q > jalan kaki balik ke area.
+--   * MATI      : tunggu darah penuh > jalan kaki balik ke area.
 --   * SAFE AREA : istirahat kalau darah < X% (dan/atau tiap N detik). Selesaikan target dulu,
 --                 jalan kaki ke safe area, tunggu darah naik, jalan kaki kembali ke area.
 --                 Darah sangat kritis (< setengah batas) = tinggalkan pertarungan langsung.
@@ -100,8 +99,6 @@ local CFG = {
     STUCK_MOVE = 2,            -- (bergerak kurang dari sekian stud)
     SAFE_ARRIVE = 4,           -- sampai di safe area kalau sedekat ini
     EMERGENCY_FACTOR = 0.5,    -- darah < batas istirahat x ini = tinggalkan pertarungan
-    WEAPON_KEY = Enum.KeyCode.Q, -- tombol pakai senjata
-    WEAPON_GAP = 8,            -- Q paling cepat 1x tiap sekian detik (Q bisa toggle lepas senjata)
     RESPAWN_TRAVEL_MAX = 300,  -- batas jalan kaki balik setelah mati (detik)
 
     -- ===== Nilai kolom panel (disimpan per akun) =====
@@ -111,7 +108,6 @@ local CFG = {
     buffHold = 4,
     buffInterval = 75,
     preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
-    damageCheck = 3,   -- sedang serang tapi darah mob tidak berkurang selama ini = tekan Q (senjata)
     areaMinMobs = 3,   -- MULTI AREA: mob incar di area aktif < ini = pindah area
     areaMinStay = 30,  -- minimal di satu area sebelum boleh pindah (detik)
     areaCooldown = 60, -- area yang ditinggal tidak didatangi lagi selama ini (detik)
@@ -169,7 +165,6 @@ local ST = {
     forceRest = nil,
     playerWarn = nil,
     respawned = false, -- karakter baru (habis mati): tunggu darah penuh > Q > balik
-    lastQ = 0,
     lastPos = nil,     -- posisi terakhir (untuk balik setelah mati kalau tanpa area)
 }
 local conns = {}
@@ -204,7 +199,7 @@ local SET = {
     boxes = {},
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
-        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, damageCheck = { min = 1 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -1577,28 +1572,7 @@ function HUNT.buff(warrior, where)
     return true
 end
 
--- Senjata: kalau game memakai Tool, Q hanya ditekan kalau TIDAK sedang memegang Tool
--- (Q bisa toggle = malah melepas senjata). Paling cepat 1x tiap WEAPON_GAP detik.
-function HUNT.equipWeapon(reason)
-    local character = player.Character
-    local holding = character and character:FindFirstChildOfClass("Tool") ~= nil
-    local backpack = player:FindFirstChildOfClass("Backpack")
-    local usesTools = holding or (backpack and backpack:FindFirstChildOfClass("Tool") ~= nil)
-    if usesTools and holding then
-        print("[Auto Hunt V2] " .. reason .. ", tapi senjata (Tool) sudah dipegang: Q tidak ditekan")
-        return false
-    end
-    if os.clock() - ST.lastQ < CFG.WEAPON_GAP then
-        return false
-    end
-    ST.lastQ = os.clock()
-    C.press(CFG.WEAPON_KEY)
-    print("[Auto Hunt V2] tekan Q (pakai senjata): " .. reason)
-    setStatus("Tekan Q (pakai senjata): " .. reason)
-    return true
-end
-
--- Habis mati: tunggu darah penuh > Q (senjata) > jalan kaki balik ke area (abaikan pemain)
+-- Habis mati: tunggu darah penuh > jalan kaki balik ke area (abaikan pemain)
 function HUNT.afterRespawn()
     ST.state = "rest"
     C.holdW(false)
@@ -1615,10 +1589,6 @@ function HUNT.afterRespawn()
         if not C.wait(0.5) then
             return
         end
-    end
-    HUNT.equipWeapon("habis respawn")
-    if not C.wait(0.5) then
-        return
     end
     ST.nextBuff = 0 -- buff biasanya hilang saat mati: pakai lagi sebelum ke mob
     local back = AREA.cur and AREA.cur.pos or ST.lastPos
@@ -1858,7 +1828,6 @@ function HUNT.once()
 
     -- G. Serang sampai semua mob grup hilang
     local nextAttack = 0
-    local watch = { total = nil, since = nil, warned = false } -- cek darah mob berkurang
     while not shouldStop() do
         local alive = aliveList()
         if #alive == 0 then
@@ -1922,28 +1891,7 @@ function HUNT.once()
                 -- Cadangan: pertarungan lama sampai jatah skill 2 tiba lagi
                 if not HUNT.buff(warrior, "di tengah pertarungan") then break end
                 nextAttack = os.clock()
-                watch.total, watch.since = nil, nil
             else
-                -- Darah mob tidak berkurang selama damageCheck detik = tekan Q (senjata)
-                local totalHealth, known = 0, false
-                for _, mob in ipairs(alive) do
-                    local health = MOB.health(mob)
-                    if health then
-                        totalHealth += health
-                        known = true
-                    end
-                end
-                if known then
-                    if not watch.total or totalHealth < watch.total - 0.01 then
-                        watch.total, watch.since = totalHealth, os.clock()
-                    elseif os.clock() - watch.since >= CFG.damageCheck then
-                        HUNT.equipWeapon(string.format("darah mob tidak berkurang %s dtk", tostring(CFG.damageCheck)))
-                        watch.total, watch.since = totalHealth, os.clock()
-                    end
-                elseif not watch.warned then
-                    watch.warned = true
-                    print("[Auto Hunt V2] darah mob tidak bisa dibaca: cek Q otomatis tidak jalan untuk " .. MOB.label(target))
-                end
                 if ST.selectedDamageWarrior ~= nil and ST.selectedDamageWarrior ~= warrior then
                     C.press(damageKey)
                     ST.selectedDamageWarrior = warrior
@@ -1957,7 +1905,6 @@ function HUNT.once()
             setStatus(string.format("Serang: sisa %d/%d | skill 2 lagi %.0f dtk",
                 #alive, total, math.max(0, ST.nextBuff - os.clock())))
         else
-            watch.total, watch.since = nil, nil -- jalan: hitungan cek darah mulai ulang
             WALK.step(walker, root, walkTarget, targetPosition)
             if centered then
                 setStatus(string.format("Ke tengah %d mob (%.0f stud)", #alive, targetDistance))
@@ -2556,7 +2503,6 @@ do
     UI.field(page, "buffHold", "Tahan E skill 2 (dtk)")
     UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
     UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
-    UI.field(page, "damageCheck", "Darah mob tetap = tekan Q (dtk)")
     UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
 end
 
@@ -3094,7 +3040,7 @@ AREA.onChanged = function()
     UI.refreshArea()
 end
 
--- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > Q > jalan balik
+-- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > jalan balik
 UI.connect(player.CharacterAdded, function()
     if ST.active then
         ST.respawned = true
