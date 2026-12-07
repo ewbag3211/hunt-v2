@@ -7,8 +7,12 @@
 --   * AREA      : SCAN AREA (tengah = posisi karakter, radius dari kolom), SHOW AREA (lingkaran
 --                 di tanah, hanya terlihat di layarmu). Hanya mob DI DALAM area yang diburu.
 --                 Target kabur keluar area = ditinggal. Karakter di luar area = jalan balik.
---   * SAVE AREA : simpan banyak area bernama. "JADIKAN AREA AKUN INI" = tiap akun otomatis
---                 memuat areanya sendiri saat script dijalankan.
+--   * MULTI AREA: "+ AREA" menambah area. Mob incar di area aktif < batas = jalan kaki ke area
+--                 berikutnya (area lama cooldown dulu). Jalan antar area tidak pause karena pemain.
+--   * SAVE      : tab SAVE, semua settingan jadi 1 profil + akun mana yang auto-load.
+--   * SKILL 2   : dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < N detik.
+--   * SENJATA   : sedang serang tapi darah mob tidak berkurang N detik = tekan Q.
+--                 Habis mati: tunggu darah penuh > Q > jalan kaki balik ke area.
 --   * SAFE AREA : istirahat kalau darah < X% (dan/atau tiap N detik). Selesaikan target dulu,
 --                 jalan kaki ke safe area, tunggu darah naik, jalan kaki kembali ke area.
 --                 Darah sangat kritis (< setengah batas) = tinggalkan pertarungan langsung.
@@ -83,6 +87,12 @@ local CFG = {
     AREA_OUT_SKIP = 15,        -- mob yang kabur keluar area dilewati selama ini (detik)
     AREA_RETURN_RATIO = 0.7,   -- keluar area: jalan balik sampai sedalam ini (x radius) dari tengah
     AREA_DROP_MARGIN = 15,     -- drop boleh diambil sampai sejauh ini di luar garis area
+    AREA_OUTSIDE_MARGIN = 25,  -- karakter baru dianggap "di luar area" kalau lewat garis sejauh ini
+                               -- (supaya tidak bolak-balik saat melawan mob di pinggir area)
+
+    -- Kamera
+    AIM_MIN_DIST = 2.5,        -- titik lebih dekat dari ini tidak dipakai untuk mengarahkan kamera
+    AIM_MIN_GAP = 0.4,         -- jeda minimal antar putar kamera (detik)
 
     -- Perjalanan jalan kaki (safe area / balik ke area)
     TRAVEL_MAX = 180,          -- batas waktu satu perjalanan (detik)
@@ -90,6 +100,9 @@ local CFG = {
     STUCK_MOVE = 2,            -- (bergerak kurang dari sekian stud)
     SAFE_ARRIVE = 4,           -- sampai di safe area kalau sedekat ini
     EMERGENCY_FACTOR = 0.5,    -- darah < batas istirahat x ini = tinggalkan pertarungan
+    WEAPON_KEY = Enum.KeyCode.Q, -- tombol pakai senjata
+    WEAPON_GAP = 8,            -- Q paling cepat 1x tiap sekian detik (Q bisa toggle lepas senjata)
+    RESPAWN_TRAVEL_MAX = 300,  -- batas jalan kaki balik setelah mati (detik)
 
     -- ===== Nilai kolom panel (disimpan per akun) =====
     attackGap = 1,
@@ -97,6 +110,11 @@ local CFG = {
     groupRadius = 30,
     buffHold = 4,
     buffInterval = 75,
+    preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
+    damageCheck = 3,   -- sedang serang tapi darah mob tidak berkurang selama ini = tekan Q (senjata)
+    areaMinMobs = 3,   -- MULTI AREA: mob incar di area aktif < ini = pindah area
+    areaMinStay = 30,  -- minimal di satu area sebelum boleh pindah (detik)
+    areaCooldown = 60, -- area yang ditinggal tidak didatangi lagi selama ini (detik)
     areaRadius = 150,
     restHp = 40,      -- istirahat kalau darah di bawah ini (%). 0 = mati
     restFull = 95,    -- istirahat selesai kalau darah sudah segini (%)
@@ -150,6 +168,9 @@ local ST = {
     lastRestAt = os.clock(),
     forceRest = nil,
     playerWarn = nil,
+    respawned = false, -- karakter baru (habis mati): tunggu darah penuh > Q > balik
+    lastQ = 0,
+    lastPos = nil,     -- posisi terakhir (untuk balik setelah mati kalau tanpa area)
 }
 local conns = {}
 
@@ -183,7 +204,8 @@ local SET = {
     boxes = {},
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
-        buffHold = { min = 0.1 }, buffInterval = { min = 5 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, damageCheck = { min = 1 },
+        areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
@@ -320,11 +342,34 @@ function C.angleTo(root, point)
     return math.deg(math.acos(math.clamp(look.Unit:Dot(want), -1, 1)))
 end
 
--- Kamera diarahkan SEKALI saat perlu belok (tidak diputar tiap frame)
-function C.aim(root, point)
+-- Kamera diarahkan SEKALI saat perlu belok (tidak diputar tiap frame).
+-- Pengaman anti "kamera muter-muter":
+--   * titik yang terlalu dekat (< AIM_MIN_DIST) diabaikan: arah ke titik sedekat itu
+--     berubah liar tiap gerakan kecil (penyebab utama kamera berputar)
+--   * paling cepat 1x tiap AIM_MIN_GAP detik (kecuali force, mis. belok di waypoint)
+--   * kalau kamera diputar terlalu sering, dicatat di F9 beserta sumbernya
+C.lastAim, C.aimLog = 0, {}
+function C.aim(root, point, source, force)
+    local flat = ((point - root.Position) * FLAT).Magnitude
+    if flat < CFG.AIM_MIN_DIST then
+        return
+    end
+    if not force and os.clock() - C.lastAim < CFG.AIM_MIN_GAP then
+        return
+    end
     local want = C.flatDir(root.Position, point)
     if not want then
         return
+    end
+    C.lastAim = os.clock()
+    table.insert(C.aimLog, os.clock())
+    while C.aimLog[1] and os.clock() - C.aimLog[1] > 3 do
+        table.remove(C.aimLog, 1)
+    end
+    if #C.aimLog >= 8 then
+        warn(string.format("[Auto Hunt V2] kamera diputar %d kali dalam 3 dtk (sumber: %s, jarak %.1f stud)",
+            #C.aimLog, tostring(source), flat))
+        C.aimLog = {}
     end
     local camera = workspace.CurrentCamera
     local distance = math.clamp((camera.CFrame.Position - camera.Focus.Position).Magnitude, 8, 30)
@@ -333,9 +378,9 @@ function C.aim(root, point)
     camera.CFrame = CFrame.lookAt(eye, focus)
 end
 
-function C.turnIfNeeded(root, point)
+function C.turnIfNeeded(root, point, source)
     if C.angleTo(root, point) > CFG.TURN_ANGLE then
-        C.aim(root, point)
+        C.aim(root, point, source)
     end
 end
 
@@ -372,16 +417,23 @@ end
 -- ==========================================================
 -- Area & safe area disimpan lewat tab SAVE (profil) dan juga otomatis per akun
 -- (posisi terakhir dipakai), jadi tidak hilang saat script dijalankan ulang.
+-- MULTI AREA: AREA.list berisi beberapa area. Yang sedang diburu = AREA.cur (AREA.list[AREA.index]).
+-- Mob incar di area aktif < batas (dan sudah cukup lama di sana) = pindah ke area berikutnya,
+-- area yang ditinggal "cooldown" dulu supaya mobnya respawn.
 local AREA = {
-    cur = nil,    -- { pos = Vector3, r = radius }
-    safe = nil,   -- Vector3
+    list = {},     -- { { pos = Vector3, r = radius }, ... }
+    index = nil,
+    cur = nil,     -- area aktif
+    safe = nil,    -- Vector3
     show = false,
     visual = nil,
+    leftAt = {},   -- [area] = waktu ditinggal (cooldown)
+    arrivedAt = nil,
 }
 function AREA.flatDist(a, b)
     return ((a - b) * FLAT).Magnitude
 end
--- Posisi ini di dalam area? (area belum diset = selalu boleh)
+-- Posisi ini di dalam area AKTIF? (area belum diset = selalu boleh)
 function AREA.inside(position, extra)
     if not AREA.cur or not position then
         return true
@@ -398,14 +450,14 @@ function AREA.fromVec(v)
     return v and { x = v.X, y = v.Y, z = v.Z } or nil
 end
 
--- Gambar lingkaran area (oranye), tiang tengah (kuning), safe area (hijau).
+-- Gambar: area aktif oranye, area lain biru muda (dengan nomor), safe area hijau.
 -- Dibuat di dalam Camera: hanya terlihat di layarmu, tidak bisa disentuh / diinjak.
 function AREA.draw()
     if AREA.visual then
         AREA.visual:Destroy()
         AREA.visual = nil
     end
-    if not AREA.show or (not AREA.cur and not AREA.safe) then
+    if not AREA.show or (#AREA.list == 0 and not AREA.safe) then
         return
     end
     local folder = Instance.new("Folder")
@@ -438,10 +490,13 @@ function AREA.draw()
         p.Size = size
         p.CFrame = cframe
         p.Parent = folder
+        return p
     end
 
-    if AREA.cur then
-        local center, r = AREA.cur.pos, AREA.cur.r
+    for index, area in ipairs(AREA.list) do
+        local active = area == AREA.cur
+        local color = active and Color3.fromRGB(255, 140, 30) or Color3.fromRGB(90, 170, 255)
+        local center, r = area.pos, area.r
         local count = math.clamp(math.floor(2 * math.pi * r / 6), 24, 120)
         local points = {}
         for i = 0, count - 1 do
@@ -453,12 +508,27 @@ function AREA.draw()
             local a, b = points[i], points[i % count + 1]
             local length = (b - a).Magnitude
             if length > 0.1 then
-                part(Vector3.new(0.6, 0.6, length + 0.3), CFrame.lookAt((a + b) / 2, b),
-                    Color3.fromRGB(255, 140, 30), 0.25)
+                part(Vector3.new(0.6, 0.6, length + 0.3), CFrame.lookAt((a + b) / 2, b), color, active and 0.25 or 0.45)
             end
         end
         local g = ground(center)
-        part(Vector3.new(0.8, 12, 0.8), CFrame.new(g + Vector3.new(0, 6, 0)), Color3.fromRGB(255, 220, 60), 0.4)
+        local pillar = part(Vector3.new(0.8, 12, 0.8), CFrame.new(g + Vector3.new(0, 6, 0)),
+            active and Color3.fromRGB(255, 220, 60) or color, 0.4)
+        local billboard = Instance.new("BillboardGui")
+        billboard.Size = UDim2.new(0, 120, 0, 30)
+        billboard.StudsOffset = Vector3.new(0, 8, 0)
+        billboard.AlwaysOnTop = true
+        billboard.Adornee = pillar
+        billboard.Parent = pillar
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 1, 0)
+        label.BackgroundTransparency = 1
+        label.Text = "AREA " .. index .. (active and " (aktif)" or "")
+        label.TextColor3 = color
+        label.TextStrokeTransparency = 0
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 16
+        label.Parent = billboard
     end
     if AREA.safe then
         local g = ground(AREA.safe)
@@ -469,19 +539,91 @@ function AREA.draw()
     AREA.visual = folder
 end
 
+function AREA.setActive(index)
+    AREA.index = AREA.list[index] and index or nil
+    AREA.cur = AREA.index and AREA.list[AREA.index] or nil
+    AREA.arrivedAt = nil
+    AREA.draw()
+end
+
+-- SCAN AREA: semua area dihapus, diganti 1 area di posisimu
 function AREA.scan()
     local _, root = C.get()
     if not root then
         return false
     end
-    AREA.cur = { pos = root.Position, r = CFG.areaRadius }
-    AREA.draw()
+    AREA.list = { { pos = root.Position, r = CFG.areaRadius } }
+    AREA.leftAt = {}
+    AREA.setActive(1)
     return true
 end
 
+-- + AREA: tambah area baru di posisimu (area lama tetap)
+function AREA.add()
+    local _, root = C.get()
+    if not root then
+        return false
+    end
+    table.insert(AREA.list, { pos = root.Position, r = CFG.areaRadius })
+    if not AREA.cur then
+        AREA.setActive(#AREA.list)
+    else
+        AREA.draw()
+    end
+    return true
+end
+
+function AREA.removeAt(index)
+    local removed = table.remove(AREA.list, index)
+    if removed then
+        AREA.leftAt[removed] = nil
+    end
+    if removed == AREA.cur then
+        AREA.setActive(#AREA.list > 0 and 1 or nil)
+    else
+        AREA.index = table.find(AREA.list, AREA.cur)
+        AREA.draw()
+    end
+end
+
 function AREA.clear()
-    AREA.cur = nil
-    AREA.draw()
+    AREA.list = {}
+    AREA.leftAt = {}
+    AREA.setActive(nil)
+end
+
+-- Area berikutnya untuk pindah: urut setelah area aktif, yang cooldown-nya sudah habis.
+-- Semua masih cooldown = yang paling lama ditinggal.
+function AREA.nextIndex()
+    local n = #AREA.list
+    if n < 2 or not AREA.index then
+        return nil
+    end
+    local oldest, oldestTime = nil, math.huge
+    for step = 1, n - 1 do
+        local index = (AREA.index - 1 + step) % n + 1
+        local left = AREA.leftAt[AREA.list[index]]
+        if not left or os.clock() - left >= CFG.areaCooldown then
+            return index
+        end
+        if left < oldestTime then
+            oldest, oldestTime = index, left
+        end
+    end
+    return oldest
+end
+
+-- Jumlah mob incar (hidup) di dalam sebuah area
+function AREA.mobCount(area)
+    local count = 0
+    local mobs = workspace:FindFirstChild("Mobs")
+    local folder = mobs and mobs:FindFirstChild("Active")
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        if AREA.mobCounter and AREA.mobCounter(container, area) then
+            count += 1
+        end
+    end
+    return count
 end
 
 function AREA.setSafe()
@@ -499,23 +641,30 @@ function AREA.clearSafe()
     AREA.draw()
 end
 
--- Untuk simpan / muat: { center = {x,y,z}, r = radius, safe = {x,y,z} }
+-- Untuk simpan / muat: { areas = { {center, r}, ... }, active = nomor, safe = {x,y,z} }
 function AREA.export()
-    return {
-        center = AREA.cur and AREA.fromVec(AREA.cur.pos),
-        r = AREA.cur and AREA.cur.r,
-        safe = AREA.fromVec(AREA.safe),
-    }
+    local areas = {}
+    for _, area in ipairs(AREA.list) do
+        table.insert(areas, { center = AREA.fromVec(area.pos), r = area.r })
+    end
+    return { areas = areas, active = AREA.index, safe = AREA.fromVec(AREA.safe) }
 end
 function AREA.import(t)
     t = type(t) == "table" and t or {}
-    local center = AREA.toVec(t.center)
-    AREA.cur = center and { pos = center, r = tonumber(t.r) or CFG.areaRadius } or nil
+    AREA.list, AREA.leftAt = {}, {}
+    local saved = type(t.areas) == "table" and t.areas or { t } -- format lama: 1 area
+    for _, entry in ipairs(saved) do
+        local center = AREA.toVec(entry.center)
+        if center then
+            table.insert(AREA.list, { pos = center, r = tonumber(entry.r) or CFG.areaRadius })
+        end
+    end
     AREA.safe = AREA.toVec(t.safe)
+    local active = tonumber(t.active)
+    AREA.setActive(#AREA.list > 0 and (AREA.list[active or 0] and active or 1) or nil)
     if AREA.cur then
         CFG.areaRadius = AREA.cur.r
     end
-    AREA.draw()
 end
 
 -- ==========================================================
@@ -602,6 +751,29 @@ end
 -- Masih hidup DAN masih di dalam area
 function MOB.aliveInArea(container)
     return MOB.alive(container) and AREA.inside(MOB.pos(container))
+end
+-- Darah mob (Humanoid, atau atribut Health/HP). nil = tidak bisa dibaca
+function MOB.health(container)
+    local humanoid = container:FindFirstChildWhichIsA("Humanoid", true)
+    if humanoid then
+        return humanoid.Health
+    end
+    for _, name in ipairs({ "Health", "HP", "CurrentHealth" }) do
+        local value = container:GetAttribute(name)
+        if type(value) == "number" then
+            return value
+        end
+    end
+    return nil
+end
+-- Hitungan mob incar untuk satu area (dipakai MULTI AREA)
+function AREA.mobCounter(container, area)
+    local mobType = MOB.typeOf(container)
+    if not mobType or MOB.modes[mobType] ~= "target" or not MOB.alive(container) then
+        return false
+    end
+    local position = MOB.pos(container)
+    return position ~= nil and AREA.flatDist(position, area.pos) <= area.r
 end
 function MOB.isSkipped(container)
     local untilTime = MOB.skipped[container]
@@ -909,7 +1081,12 @@ function WALK.step(walker, root, target, targetPosition)
         or (pathEnd - targetPosition).Magnitude > CFG.REPATH_DISTANCE then
         walker.target = target
         walker.waypoints, walker.index = WALK.waypoints(root.Position, targetPosition), 1
-        C.aim(root, walker.waypoints[1].position)
+        -- Waypoint pertama = posisi kita sendiri: lewati yang sudah dekat
+        while walker.index < #walker.waypoints
+            and ((walker.waypoints[walker.index].position - root.Position) * FLAT).Magnitude < CFG.WAYPOINT_REACHED do
+            walker.index += 1
+        end
+        C.aim(root, walker.waypoints[walker.index].position, "path baru")
     end
     local waypoints = walker.waypoints
     waypoints[#waypoints].position = targetPosition
@@ -922,12 +1099,12 @@ function WALK.step(walker, root, target, targetPosition)
         if point.jump then
             C.press(Enum.KeyCode.Space)
         end
-        C.aim(root, point.position)
+        C.aim(root, point.position, "belok waypoint", true)
     end
 
     if os.clock() >= walker.nextCheck then
         walker.nextCheck = os.clock() + CFG.CHECK_GAP
-        C.turnIfNeeded(root, point.position)
+        C.turnIfNeeded(root, point.position, "koreksi arah jalan")
         -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
         if os.clock() >= ST.nextOptionalHit and MOB.nearestOptional(root.Position) then
             C.press(CFG.ATTACK_KEY)
@@ -1380,11 +1557,128 @@ end
 -- BERBURU (satu grup)
 -- ==========================================================
 local HUNT = {}
+
+-- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1). false = di-STOP
+function HUNT.buff(warrior, where)
+    local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
+    C.holdW(false)
+    setStatus(string.format("Skill 2 %s (tahan E %s dtk)", where or "", tostring(CFG.buffHold)))
+    C.press(CFG.BUFF_KEY)
+    if not C.wait(CFG.SWITCH_GAP) then return false end
+    VIM:SendKeyEvent(true, CFG.ATTACK_KEY, false, game)
+    local held = C.wait(CFG.buffHold)
+    VIM:SendKeyEvent(false, CFG.ATTACK_KEY, false, game)
+    if not held then return false end
+    if not C.wait(CFG.SWITCH_GAP) then return false end
+    C.press(damageKey)
+    ST.selectedDamageWarrior = warrior
+    if not C.wait(CFG.SWITCH_GAP) then return false end
+    ST.nextBuff = os.clock() + CFG.buffInterval
+    return true
+end
+
+-- Senjata: kalau game memakai Tool, Q hanya ditekan kalau TIDAK sedang memegang Tool
+-- (Q bisa toggle = malah melepas senjata). Paling cepat 1x tiap WEAPON_GAP detik.
+function HUNT.equipWeapon(reason)
+    local character = player.Character
+    local holding = character and character:FindFirstChildOfClass("Tool") ~= nil
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    local usesTools = holding or (backpack and backpack:FindFirstChildOfClass("Tool") ~= nil)
+    if usesTools and holding then
+        print("[Auto Hunt V2] " .. reason .. ", tapi senjata (Tool) sudah dipegang: Q tidak ditekan")
+        return false
+    end
+    if os.clock() - ST.lastQ < CFG.WEAPON_GAP then
+        return false
+    end
+    ST.lastQ = os.clock()
+    C.press(CFG.WEAPON_KEY)
+    print("[Auto Hunt V2] tekan Q (pakai senjata): " .. reason)
+    setStatus("Tekan Q (pakai senjata): " .. reason)
+    return true
+end
+
+-- Habis mati: tunggu darah penuh > Q (senjata) > jalan kaki balik ke area (abaikan pemain)
+function HUNT.afterRespawn()
+    ST.state = "rest"
+    C.holdW(false)
+    MARK.group(nil)
+    local started = os.clock()
+    while ST.active and ST.alive do
+        local percent = HP.read()
+        local elapsed = os.clock() - started
+        if (percent and percent >= CFG.restFull and C.get()) or elapsed >= CFG.restMax then
+            break
+        end
+        setStatus(string.format("Habis mati: tunggu darah penuh %s%% | %d/%d dtk",
+            percent and tostring(math.floor(percent)) or "?", math.floor(elapsed), CFG.restMax))
+        if not C.wait(0.5) then
+            return
+        end
+    end
+    HUNT.equipWeapon("habis respawn")
+    if not C.wait(0.5) then
+        return
+    end
+    ST.nextBuff = 0 -- buff biasanya hilang saat mati: pakai lagi sebelum ke mob
+    local back = AREA.cur and AREA.cur.pos or ST.lastPos
+    local _, root = C.get()
+    if back and root and AREA.flatDist(back, root.Position) > 15 then
+        WALK.travel(back, "Habis mati: jalan balik", AREA.cur and AREA.cur.r * 0.5 or 10, CFG.RESPAWN_TRAVEL_MAX)
+    end
+    if ST.active then
+        ST.state = "hunt"
+        AREA.arrivedAt = os.clock()
+    end
+end
+
+-- MULTI AREA: mob di area aktif sedikit (dan sudah cukup lama di sana) = pindah area.
+-- Perjalanan antar area TIDAK pause karena pemain (cuma numpang lewat).
+function HUNT.switchAreaIfNeeded()
+    if #AREA.list < 2 or not AREA.cur then
+        return false
+    end
+    AREA.arrivedAt = AREA.arrivedAt or os.clock()
+    if os.clock() - AREA.arrivedAt < CFG.areaMinStay then
+        return false
+    end
+    local count = AREA.mobCount(AREA.cur)
+    if count >= CFG.areaMinMobs then
+        return false
+    end
+    local nextIndex = AREA.nextIndex()
+    if not nextIndex then
+        return false
+    end
+    local oldIndex = AREA.index
+    AREA.leftAt[AREA.cur] = os.clock()
+    AREA.setActive(nextIndex)
+    PLR.nearSince = {}
+    QUEUE.list = {}
+    print(string.format("[Auto Hunt V2] pindah area %d -> %d (mob incar di area %d: %d)", oldIndex, nextIndex, oldIndex, count))
+    WALK.travel(AREA.cur.pos, string.format("Pindah ke area %d (area %d tinggal %d mob)", nextIndex, oldIndex, count),
+        AREA.cur.r * 0.5, CFG.TRAVEL_MAX)
+    AREA.arrivedAt = os.clock()
+    if AREA.onChanged then
+        pcall(AREA.onChanged)
+    end
+    return true
+end
+
 function HUNT.once()
     local _, rootPart = C.get()
     if not rootPart then
         setStatus("Menunggu karakter...")
         C.wait(1)
+        return
+    end
+
+    ST.lastPos = rootPart.Position
+
+    -- 0. Habis mati
+    if ST.respawned then
+        ST.respawned = false
+        HUNT.afterRespawn()
         return
     end
 
@@ -1395,8 +1689,13 @@ function HUNT.once()
         return
     end
 
+    -- A2. MULTI AREA: mob area ini sedikit = pindah area
+    if HUNT.switchAreaIfNeeded() then
+        return
+    end
+
     -- B. Karakter di luar area (misal habis menjauhi pemain): jalan balik ke dalam dulu
-    if AREA.cur and not AREA.inside(rootPart.Position) then
+    if AREA.cur and not AREA.inside(rootPart.Position, CFG.AREA_OUTSIDE_MARGIN) then
         WALK.travel(AREA.cur.pos, "Di luar area, kembali", AREA.cur.r * CFG.AREA_RETURN_RATIO, CFG.TRAVEL_MAX)
         return
     end
@@ -1461,6 +1760,13 @@ function HUNT.once()
             end
         end
         return list
+    end
+
+    -- Skill 2 SEBELUM jalan ke mob (kalau jatahnya sudah / hampir tiba), bukan di depan mob
+    if CFG.BUFF_ENABLED and ST.nextBuff - os.clock() <= CFG.preBuff then
+        if not HUNT.buff(warrior, "sebelum ke mob") then
+            return
+        end
     end
 
     local nextStealCheck = 0
@@ -1552,6 +1858,7 @@ function HUNT.once()
 
     -- G. Serang sampai semua mob grup hilang
     local nextAttack = 0
+    local watch = { total = nil, since = nil, warned = false } -- cek darah mob berkurang
     while not shouldStop() do
         local alive = aliveList()
         if #alive == 0 then
@@ -1600,33 +1907,43 @@ function HUNT.once()
         if targetDistance <= attackRange or (not ST.wHeld and targetDistance <= stayRange) then
             if ST.wHeld then
                 C.holdW(false)
-                C.aim(root, targetPosition)
+                C.aim(root, targetPosition, "berhenti serang")
             end
             walker.waypoints = nil
             if os.clock() >= (walker.nextFace or 0) then
                 walker.nextFace = os.clock() + 0.5
                 local facePosition = MOB.pos(target)
                 if facePosition then
-                    C.turnIfNeeded(root, facePosition)
+                    C.turnIfNeeded(root, facePosition, "hadap mob")
                 end
             end
             local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
             if CFG.BUFF_ENABLED and os.clock() >= ST.nextBuff then
-                -- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1)
-                setStatus(string.format("Pakai skill 2 (tahan E %s dtk)", tostring(CFG.buffHold)))
-                C.press(CFG.BUFF_KEY)
-                if not C.wait(CFG.SWITCH_GAP) then break end
-                VIM:SendKeyEvent(true, CFG.ATTACK_KEY, false, game)
-                local held = C.wait(CFG.buffHold)
-                VIM:SendKeyEvent(false, CFG.ATTACK_KEY, false, game)
-                if not held then break end
-                if not C.wait(CFG.SWITCH_GAP) then break end
-                C.press(damageKey)
-                ST.selectedDamageWarrior = warrior
-                if not C.wait(CFG.SWITCH_GAP) then break end
-                ST.nextBuff = os.clock() + CFG.buffInterval
+                -- Cadangan: pertarungan lama sampai jatah skill 2 tiba lagi
+                if not HUNT.buff(warrior, "di tengah pertarungan") then break end
                 nextAttack = os.clock()
+                watch.total, watch.since = nil, nil
             else
+                -- Darah mob tidak berkurang selama damageCheck detik = tekan Q (senjata)
+                local totalHealth, known = 0, false
+                for _, mob in ipairs(alive) do
+                    local health = MOB.health(mob)
+                    if health then
+                        totalHealth += health
+                        known = true
+                    end
+                end
+                if known then
+                    if not watch.total or totalHealth < watch.total - 0.01 then
+                        watch.total, watch.since = totalHealth, os.clock()
+                    elseif os.clock() - watch.since >= CFG.damageCheck then
+                        HUNT.equipWeapon(string.format("darah mob tidak berkurang %s dtk", tostring(CFG.damageCheck)))
+                        watch.total, watch.since = totalHealth, os.clock()
+                    end
+                elseif not watch.warned then
+                    watch.warned = true
+                    print("[Auto Hunt V2] darah mob tidak bisa dibaca: cek Q otomatis tidak jalan untuk " .. MOB.label(target))
+                end
                 if ST.selectedDamageWarrior ~= nil and ST.selectedDamageWarrior ~= warrior then
                     C.press(damageKey)
                     ST.selectedDamageWarrior = warrior
@@ -1640,6 +1957,7 @@ function HUNT.once()
             setStatus(string.format("Serang: sisa %d/%d | skill 2 lagi %.0f dtk",
                 #alive, total, math.max(0, ST.nextBuff - os.clock())))
         else
+            watch.total, watch.since = nil, nil -- jalan: hitungan cek darah mulai ulang
             WALK.step(walker, root, walkTarget, targetPosition)
             if centered then
                 setStatus(string.format("Ke tengah %d mob (%.0f stud)", #alive, targetDistance))
@@ -2237,6 +2555,8 @@ do
     UI.field(page, "groupRadius", "Radius gerombolan (stud)")
     UI.field(page, "buffHold", "Tahan E skill 2 (dtk)")
     UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
+    UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
+    UI.field(page, "damageCheck", "Darah mob tetap = tekan Q (dtk)")
     UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
 end
 
@@ -2245,21 +2565,30 @@ end
 -- ==========================================================
 do
     local page = UI.page("AREA", 2)
-    UI.section(page, "AREA BERBURU")
+    UI.section(page, "AREA BERBURU (bisa lebih dari 1)")
     UI.field(page, "areaRadius", "Radius area (stud)")
     UI.buttonRow(page, {
         { "SCAN AREA", UI.COL.green, function()
             if AREA.scan() then
-                setStatus("Area di-scan: tengah = posisimu, radius " .. CFG.areaRadius)
+                setStatus("Area di-scan (area lain dihapus): tengah = posisimu, radius " .. CFG.areaRadius)
             else
                 setStatus("Karakter belum siap")
             end
             SET.save()
             UI.refreshArea()
         end },
-        { "HAPUS AREA", UI.COL.gray, function()
+        { "+ AREA", UI.COL.blue, function()
+            if AREA.add() then
+                setStatus(string.format("Area %d ditambah di posisimu (radius %d)", #AREA.list, CFG.areaRadius))
+            else
+                setStatus("Karakter belum siap")
+            end
+            SET.save()
+            UI.refreshArea()
+        end },
+        { "HAPUS SEMUA", UI.COL.gray, function()
             AREA.clear()
-            setStatus("Area dihapus: berburu di mana saja")
+            setStatus("Semua area dihapus: berburu di mana saja")
             SET.save()
             UI.refreshArea()
         end },
@@ -2271,6 +2600,14 @@ do
         AREA.draw()
     end)
     UI.areaInfo = UI.info(page, 40)
+    UI.areaList = UI.list(page)
+
+    UI.section(page, "MULTI AREA (pindah otomatis)")
+    UI.field(page, "areaMinMobs", "Pindah kalau mob incar <")
+    UI.field(page, "areaMinStay", "Minimal di 1 area (dtk)")
+    UI.field(page, "areaCooldown", "Cooldown area ditinggal (dtk)")
+    UI.note(page, "Butuh minimal 2 area. Jalan antar area TIDAK pause walau ada pemain. "
+        .. "Radius kolom di atas berlaku untuk area yang baru di-scan / ditambah, dan untuk area aktif.", 44)
 
     UI.section(page, "SAFE AREA (ISTIRAHAT)")
     UI.buttonRow(page, {
@@ -2309,12 +2646,37 @@ end
 
 function UI.refreshArea()
     if AREA.cur then
-        UI.areaInfo.Text = string.format("Area: aktif\nTengah (%.0f, %.0f) | radius %d stud",
-            AREA.cur.pos.X, AREA.cur.pos.Z, AREA.cur.r)
+        UI.areaInfo.Text = string.format("Aktif: AREA %d dari %d\nTengah (%.0f, %.0f) | radius %d stud",
+            AREA.index, #AREA.list, AREA.cur.pos.X, AREA.cur.pos.Z, AREA.cur.r)
         UI.areaInfo.TextColor3 = UI.COL.text
     else
         UI.areaInfo.Text = "Area: belum diset\n(berburu di mana saja)"
         UI.areaInfo.TextColor3 = UI.COL.dim
+    end
+    UI.clearList(UI.areaList)
+    for index, area in ipairs(AREA.list) do
+        local active = area == AREA.cur
+        local left = AREA.leftAt[area]
+        local cooldown = left and CFG.areaCooldown - (os.clock() - left)
+        UI.listRow(UI.areaList,
+            string.format("%sAREA %d | r%d | mob %d%s", active and "> " or "", index, area.r, AREA.mobCount(area),
+                cooldown and cooldown > 0 and string.format(" | cooldown %d", math.ceil(cooldown)) or ""),
+            active and UI.COL.accent or UI.COL.text,
+            {
+                { "PAKAI", UI.COL.blue, function()
+                    AREA.setActive(index)
+                    CFG.areaRadius = AREA.cur.r
+                    SET.boxes.areaRadius.Text = tostring(CFG.areaRadius)
+                    setStatus("Area aktif: AREA " .. index)
+                    SET.save()
+                    UI.refreshArea()
+                end, 50 },
+                { "X", UI.COL.red, function()
+                    AREA.removeAt(index)
+                    SET.save()
+                    UI.refreshArea()
+                end, 26 },
+            }, index)
     end
     if AREA.safe then
         local fromCenter = AREA.cur and AREA.flatDist(AREA.safe, AREA.cur.pos)
@@ -2639,10 +3001,12 @@ function UI.refreshProfiles()
     for index, name in ipairs(names) do
         local profile = PROFILE.data.profiles[name]
         local settings = type(profile.settings) == "table" and profile.settings or {}
-        local hasArea = type(profile.area) == "table" and profile.area.center ~= nil
+        local areaCount = type(profile.area) == "table"
+            and (type(profile.area.areas) == "table" and #profile.area.areas or (profile.area.center and 1 or 0)) or 0
+        local hasArea = areaCount > 0
         local text = string.format("%s%s | %s %s%s", name == PROFILE.current and "> " or "", name,
             settings.warriorMode and "WARRIOR" or "HOUND", settings.singleTarget and "SINGLE" or "MULTI",
-            hasArea and (" | area r" .. tostring(profile.area.r)) or "")
+            hasArea and (" | " .. areaCount .. " area") or "")
         UI.listRow(UI.profileList, text, name == PROFILE.current and UI.COL.accent or UI.COL.text, {
             { "MUAT", UI.COL.blue, function()
                 if ST.active then
@@ -2726,6 +3090,19 @@ function UI.onFieldChanged(key, old, value)
     end
 end
 
+AREA.onChanged = function()
+    UI.refreshArea()
+end
+
+-- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > Q > jalan balik
+UI.connect(player.CharacterAdded, function()
+    if ST.active then
+        ST.respawned = true
+        C.holdW(false)
+        ST.wHeld = false
+    end
+end)
+
 function UI.onTabShown(name)
     if name == "PEMAIN" then
         UI.refreshPlayers()
@@ -2741,6 +3118,8 @@ function HUNT.start()
     ST.state = "hunt"
     ST.lastRestAt = os.clock()
     ST.forceRest = nil
+    ST.respawned = false
+    AREA.arrivedAt = os.clock()
     setStatus("Mulai berburu")
     UI.minimize(true) -- otomatis mengecil
 end
@@ -2814,7 +3193,7 @@ task.spawn(function()
             local mana = MP.read()
             local hpText = (percent and string.format("HP %d%%", math.floor(percent)) or "HP ?")
                 .. (mana and string.format(" MP %d%%", math.floor(mana)) or "")
-            local areaText = AREA.cur and string.format("area r%d", AREA.cur.r) or "tanpa area"
+            local areaText = AREA.cur and string.format("area %d/%d r%d", AREA.index, #AREA.list, AREA.cur.r) or "tanpa area"
             UI.stateLabel.Text = info[1]
             UI.stateLabel.TextColor3 = info[2]
             UI.statsLabel.Text = string.format("%s | Kill %d | Drop %d | %s", hpText, ST.kills, ST.picked, areaText)
@@ -2835,6 +3214,11 @@ task.spawn(function()
             if UI.main.Visible and UI.currentTab == "PEMAIN" and os.clock() >= nextPlayerRefresh then
                 nextPlayerRefresh = os.clock() + 1
                 UI.refreshPlayers()
+            end
+            -- Tab AREA terbuka: jumlah mob & cooldown tiap area diperbarui tiap 2 detik
+            if UI.main.Visible and UI.currentTab == "AREA" and os.clock() >= (UI.nextAreaRefresh or 0) then
+                UI.nextAreaRefresh = os.clock() + 2
+                UI.refreshArea()
             end
             -- Saat tidak berburu, hitungan pemain di zona tetap jalan (untuk info)
             if not ST.active then
