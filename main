@@ -2881,6 +2881,15 @@ do
 
     UI.section(page, "SAFE AREA (ISTIRAHAT)")
     UI.buttonRow(page, {
+        { "TP KE SAFE AREA", UI.COL.purple, function()
+            if not AREA.safe then
+                setStatus("Safe area belum diset")
+                return
+            end
+            UI.teleportTo(AREA.safe, "safe area")
+        end },
+    }, 28)
+    UI.buttonRow(page, {
         { "SAVE SAFE AREA", UI.COL.green, function()
             if AREA.setSafe() then
                 setStatus("Safe area disimpan di posisimu")
@@ -2926,6 +2935,25 @@ do
     UI.note(page, "Simpan area + safe area + semua settingan jadi satu profil di tab SAVE.", 30)
 end
 
+-- Teleport MANUAL (tombol saja, tidak pernah dipakai otomatis oleh script).
+-- Hanya saat script STOP, supaya tidak bentrok dengan jalan kaki otomatis.
+function UI.teleportTo(position, label)
+    if ST.active then
+        setStatus("STOP dulu sebelum teleport")
+        return
+    end
+    local character, root = C.get()
+    if not character then
+        setStatus("Karakter belum siap")
+        return
+    end
+    local look = root.CFrame.LookVector * FLAT
+    look = look.Magnitude > 0.1 and look.Unit or Vector3.new(0, 0, -1)
+    local target = position + Vector3.new(0, 0.5, 0)
+    character:PivotTo(CFrame.lookAt(target, target + look))
+    setStatus("Teleport ke " .. label)
+end
+
 function UI.refreshArea()
     if AREA.cur then
         UI.areaInfo.Text = string.format("Aktif: AREA %d dari %d\nTengah (%.0f, %.0f) | radius %d stud",
@@ -2945,6 +2973,9 @@ function UI.refreshArea()
                 cooldown and cooldown > 0 and string.format(" | cooldown %d", math.ceil(cooldown)) or ""),
             active and UI.COL.accent or UI.COL.text,
             {
+                { "TP", UI.COL.purple, function()
+                    UI.teleportTo(area.pos, "tengah AREA " .. index)
+                end, 30 },
                 { "PAKAI", UI.COL.blue, function()
                     AREA.setActive(index)
                     CFG.areaRadius = AREA.cur.r
