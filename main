@@ -18,7 +18,9 @@
 --   * PEMAIN    : zona pemain = radius area + margin (kolom). Whitelist tampil sebagai daftar.
 --   * MINIMIZE  : tombol _ , otomatis mengecil saat START, STOP = window penuh lagi.
 -- SEMUA perpindahan JALAN KAKI (tombol W + pathfinding). Tidak ada teleport.
--- Tombol keyboard: 0 = start/stop | End = matikan script
+-- MENU ATAS: [AUTO HUNT] [AUTO FARM] - tiap fitur punya menu kiri sendiri. 1 fitur jalan sekaligus.
+--   AUTO FARM = auto_farm.lua (panen, tanam, rotasi path) dipindah ke sini.
+-- Tombol keyboard: 0 = start/stop AUTO HUNT | 8 = start/stop AUTO FARM | End = matikan script
 
 local Players = game:GetService("Players")
 local PathfindingService = game:GetService("PathfindingService")
@@ -31,7 +33,7 @@ local player = Players.LocalPlayer
 local FLAT = Vector3.new(1, 0, 1)
 
 -- Matikan versi lain kalau masih jalan (jangan jalan bareng)
-for _, stopName in ipairs({ "StopAutoHuntV2", "StopAutoHuntLite", "StopAutoHuntWarrior", "StopAutoHunt" }) do
+for _, stopName in ipairs({ "StopAutoHuntV2", "StopAutoHuntLite", "StopAutoHuntWarrior", "StopAutoHunt", "StopAutoFarm" }) do
     if _G[stopName] then
         pcall(_G[stopName])
     end
@@ -139,7 +141,17 @@ local CFG = {
     warriorMode = false,
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
-    mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
+    mpRestMode = "normal",
+
+    -- ===== AUTO FARM (disimpan per akun & ikut profil) =====
+    farmRadius = 30,      -- radius cari soil dari karakter (stud)
+    farmDelay = 10,       -- jeda antar panen (detik)
+    farmStay = 5,         -- waktu panen di tiap titik TARGET saat rotasi (detik)
+    farmPlantGap = 0.3,   -- jeda antar soil saat tanam (detik)
+    farmRotate = true,    -- ROTASI: keliling titik path (kalau ada titik)
+    farmScanEach = true,  -- scan plot ulang di tiap titik TARGET
+    farmPlantAfter = false, -- tanam lagi setelah tiap panen
+    farmSeed = "Seed_Corn", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
 }
 
 -- Mode awal tiap jenis mob ("target" = Incar, "avoid" = Hindari). Pilihan di MOB LIST disimpan.
@@ -176,6 +188,7 @@ local ST = {
     lastRestAt = os.clock(),
     forceRest = nil,
     playerWarn = nil,
+    app = "hunt",      -- fitur yang sedang jalan: "hunt" / "farm"
     respawned = false, -- karakter baru (habis mati): tunggu darah penuh > Q > balik
     lastPos = nil,     -- posisi terakhir (untuk balik setelah mati kalau tanpa area)
 }
@@ -216,10 +229,12 @@ local SET = {
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
         restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 }, restNearRadius = { min = 5 },
+        farmRadius = { min = 1 }, farmDelay = { min = 1 }, farmStay = { min = 1 }, farmPlantGap = { min = 0.1 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
-    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode" },
+    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -1841,6 +1856,7 @@ end
 -- BERBURU (satu grup)
 -- ==========================================================
 local HUNT = {}
+local FARM = { harvests = 0, plants = 0 } -- diisi di bagian AUTO FARM (setelah UI)
 
 -- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1). false = di-STOP
 function HUNT.buff(warrior, where)
@@ -2412,7 +2428,16 @@ end
 -- ==========================================================
 -- UI
 -- ==========================================================
-local UI = { pages = {}, tabButtons = {}, order = 0, currentTab = nil, toggleUpdaters = {} }
+local UI = {
+    pages = {}, tabButtons = {}, order = 0, currentTab = nil, toggleUpdaters = {},
+    -- Menu atas: tiap fitur punya menu kiri (tab) sendiri. Tambah fitur baru di sini.
+    APPS = {
+        { key = "hunt", label = "AUTO HUNT" },
+        { key = "farm", label = "AUTO FARM" },
+    },
+    currentApp = "hunt", buildApp = "hunt",
+    sidebars = {}, appButtons = {}, pageApp = {}, appFirstTab = {}, appLastTab = {},
+}
 UI.COL = {
     bg = Color3.fromRGB(22, 24, 30),
     panel = Color3.fromRGB(30, 33, 41),
@@ -2434,6 +2459,7 @@ UI.STATE = {
     hunt = { "BERBURU", Color3.fromRGB(110, 220, 140) },
     pause = { "PAUSE (PEMAIN)", Color3.fromRGB(255, 190, 80) },
     rest = { "ISTIRAHAT", Color3.fromRGB(120, 190, 255) },
+    farm = { "FARMING", Color3.fromRGB(140, 230, 120) },
 }
 
 function UI.make(class, props, parent)
@@ -2668,15 +2694,22 @@ do
     }, UI.main)
     UI.round(titleBar, 12)
     UI.make("TextLabel", {
-        Size = UDim2.new(1, -100, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
-        Text = "AUTO HUNT V2", TextColor3 = UI.COL.text, Font = Enum.Font.GothamBold, TextSize = 14,
+        Size = UDim2.new(0, 80, 1, 0), Position = UDim2.new(0, 14, 0, 0), BackgroundTransparency = 1,
+        Text = "AUTO V2", TextColor3 = UI.COL.text, Font = Enum.Font.GothamBold, TextSize = 14,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, titleBar)
-    UI.make("TextLabel", {
-        Size = UDim2.new(0, 200, 1, 0), Position = UDim2.new(0, 130, 0, 0), BackgroundTransparency = 1,
-        Text = "0 = start/stop  |  End = matikan", TextColor3 = UI.COL.dim, Font = Enum.Font.Gotham,
-        TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-    }, titleBar)
+    -- Pilihan fitur (menu atas)
+    for index, app in ipairs(UI.APPS) do
+        local button = UI.round(UI.make("TextButton", {
+            Size = UDim2.new(0, 100, 0, 24), Position = UDim2.new(0, 92 + (index - 1) * 106, 0, 6),
+            BackgroundColor3 = UI.COL.item, Text = app.label, TextColor3 = Color3.fromRGB(255, 255, 255),
+            Font = Enum.Font.GothamBold, TextSize = 12,
+        }, titleBar), 5)
+        UI.appButtons[app.key] = button
+        UI.connect(button.Activated, function()
+            UI.showApp(app.key)
+        end)
+    end
     UI.minButton = UI.round(UI.make("TextButton", {
         Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, -68, 0, 6), BackgroundColor3 = UI.COL.gray,
         Text = "_", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 14,
@@ -2707,11 +2740,7 @@ do
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, statusBox)
 
-    -- Sidebar tab + START
-    UI.sidebar = UI.make("Frame", {
-        Size = UDim2.new(0, 104, 1, -124), Position = UDim2.new(0, 10, 0, 114), BackgroundTransparency = 1,
-    }, UI.main)
-    UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, UI.sidebar)
+    -- START (menjalankan fitur yang sedang dibuka). Sidebar tab dibuat per fitur (UI.sidebarFor)
     UI.startButton = UI.round(UI.make("TextButton", {
         Size = UDim2.new(0, 104, 0, 48), Position = UDim2.new(0, 10, 1, -58), BackgroundColor3 = UI.COL.green,
         Text = "START", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 15,
@@ -2724,14 +2753,48 @@ do
     }, UI.main), 8)
 end
 
+-- Menu kiri milik satu fitur
+function UI.sidebarFor(app)
+    if not UI.sidebars[app] then
+        local frame = UI.make("Frame", {
+            Size = UDim2.new(0, 104, 1, -184), Position = UDim2.new(0, 10, 0, 114),
+            BackgroundTransparency = 1, Visible = false,
+        }, UI.main)
+        UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
+        UI.sidebars[app] = frame
+    end
+    return UI.sidebars[app]
+end
+
 function UI.showTab(name)
+    local app = UI.pageApp[name]
     UI.currentTab = name
+    UI.appLastTab[app] = name
     for tabName, page in pairs(UI.pages) do
         page.Visible = tabName == name
         UI.tabButtons[tabName].BackgroundColor3 = tabName == name and UI.COL.blue or UI.COL.item
     end
+    if UI.currentApp ~= app then
+        UI.showApp(app)
+        return
+    end
     if UI.onTabShown then
         UI.onTabShown(name)
+    end
+end
+
+-- Ganti fitur (menu atas): menu kiri ikut berganti
+function UI.showApp(app)
+    UI.currentApp = app
+    for key, sidebar in pairs(UI.sidebars) do
+        sidebar.Visible = key == app
+    end
+    for key, button in pairs(UI.appButtons) do
+        button.BackgroundColor3 = key == app and UI.COL.blue or UI.COL.item
+    end
+    local tab = UI.appLastTab[app] or UI.appFirstTab[app]
+    if tab then
+        UI.showTab(tab)
     end
 end
 function UI.page(name, order)
@@ -2746,11 +2809,13 @@ function UI.page(name, order)
         PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 10),
     }, page)
     UI.pages[name] = page
+    UI.pageApp[name] = UI.buildApp
+    UI.appFirstTab[UI.buildApp] = UI.appFirstTab[UI.buildApp] or name
     local tab = UI.round(UI.make("TextButton", {
         Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = UI.COL.item, Text = name,
         TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
         LayoutOrder = order,
-    }, UI.sidebar), 6)
+    }, UI.sidebarFor(UI.buildApp)), 6)
     UI.tabButtons[name] = tab
     UI.connect(tab.Activated, function()
         UI.showTab(name)
@@ -3401,6 +3466,595 @@ function PROFILE.onChanged()
 end
 
 -- ==========================================================
+-- AUTO FARM (dari auto_farm.lua): panen + tanam + rotasi path
+-- ==========================================================
+-- PANEN : SCAN PLOT = soil_ terdekat (dalam radius) > naik ke plot FarmSoils_Plot..
+--         > semua soil_ di plot dipanen lewat Remotes.Farming.RequestHarvestAOE { SoilIds }
+-- TANAM : Remotes.Farming.RequestPlant { SoilId, SeedId } ke semua soil plot
+-- PATH  : titik TARGET (berhenti & panen) / JALAN (lewat saja), jalan LURUS antar titik.
+--         ROTASI ON + START = keliling titik sambil panen. Nyangkut = ke titik terdekat.
+-- Titik & rute memakai file yang sama dengan auto_farm.lua (titik lama ikut terbawa).
+-- Dibungkus fungsi sendiri supaya variabelnya tidak menambah batas 200 variabel script utama.
+local function setupFarm()
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local SOIL_PREFIX = "soil_"
+    local PLOT_PREFIX = "FarmSoils_Plot"
+    local PATH_FILE = "auto_farm_paths.json"
+    local ROUTES_FILE = "auto_farm_routes.json"
+    local WALK_ARRIVE, WALK_WAYPOINT, WALK_TIMEOUT = 3, 3, 40
+    local STUCK_TIME, STUCK_DISTANCE, RECOVER_TRIES = 2, 2, 3
+
+    local plot = nil         -- plot yang dipakai
+    local paths, kinds = {}, {} -- titik (Vector3) + jenis "target" / "walk"
+    local routes = {}
+    local currentIndex = 0
+    local startIndex = nil
+    local planting, stopPlant = false, false
+
+    local highlight = Instance.new("Highlight")
+    highlight.FillColor = Color3.fromRGB(80, 200, 120)
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = 0.75
+    highlight.Enabled = false
+    highlight.Parent = gui
+
+    for _, entry in ipairs(FILE.load(PATH_FILE) or {}) do
+        if type(entry) == "table" and tonumber(entry[1]) then
+            table.insert(paths, Vector3.new(entry[1], entry[2], entry[3]))
+            table.insert(kinds, entry[4] == "walk" and "walk" or "target")
+        end
+    end
+    for _, route in ipairs(FILE.load(ROUTES_FILE) or {}) do
+        if type(route) == "table" and type(route.points) == "table" then
+            table.insert(routes, route)
+        end
+    end
+    local function savePaths()
+        local data = {}
+        for index, position in ipairs(paths) do
+            table.insert(data, { position.X, position.Y, position.Z, kinds[index] or "target" })
+        end
+        FILE.save(PATH_FILE, data)
+    end
+
+    local function remote(name)
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local farming = remotes and remotes:FindFirstChild("Farming")
+        return farming and farming:FindFirstChild(name)
+    end
+    local function positionOf(object)
+        if object:IsA("BasePart") then
+            return object.Position
+        end
+        if object:IsA("Model") then
+            return object:GetPivot().Position
+        end
+        local part = object:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position
+    end
+    local function isSoil(object)
+        return object.Name:sub(1, #SOIL_PREFIX) == SOIL_PREFIX
+    end
+    local function plotOf(soil)
+        local current = soil.Parent
+        while current and current ~= workspace do
+            if current.Name:sub(1, #PLOT_PREFIX) == PLOT_PREFIX then
+                return current
+            end
+            current = current.Parent
+        end
+        return soil.Parent
+    end
+    local function soilIds(target)
+        local ids = {}
+        for _, object in ipairs(target:GetDescendants()) do
+            if isSoil(object) and not table.find(ids, object.Name) then
+                table.insert(ids, object.Name)
+            end
+        end
+        return ids
+    end
+
+    -- ---------- SCAN / PANEN / TANAM ----------
+    function FARM.scan()
+        local _, root = C.get()
+        if not root then
+            setStatus("Karakter belum siap")
+            return false
+        end
+        local nearest, nearestDistance = nil, math.huge
+        for _, child in ipairs(workspace:GetChildren()) do
+            if child.Name:sub(1, #PLOT_PREFIX) == PLOT_PREFIX then
+                for _, object in ipairs(child:GetDescendants()) do
+                    if isSoil(object) then
+                        local position = positionOf(object)
+                        local distance = position and (position - root.Position).Magnitude
+                        if distance and distance <= CFG.farmRadius and distance < nearestDistance then
+                            nearest, nearestDistance = object, distance
+                        end
+                    end
+                end
+            end
+        end
+        if not nearest then
+            plot = nil
+            highlight.Enabled = false
+            setStatus(string.format("Tidak ada %s dalam %d stud. Dekati plot-mu lalu SCAN lagi", SOIL_PREFIX, CFG.farmRadius))
+            FARM.refresh()
+            return false
+        end
+        plot = plotOf(nearest)
+        highlight.Adornee = plot
+        highlight.Enabled = plot:IsA("Model") or plot:IsA("BasePart")
+        print("[Auto Farm] plot: " .. plot:GetFullName())
+        setStatus(string.format("Plot %s dipakai (soil terdekat %.0f stud)", plot.Name, nearestDistance))
+        FARM.refresh()
+        return true
+    end
+
+    function FARM.harvest()
+        if not plot or not plot.Parent then
+            return false, "Plot hilang, SCAN PLOT lagi"
+        end
+        local harvestRemote = remote("RequestHarvestAOE")
+        if not harvestRemote then
+            return false, "Remote Farming.RequestHarvestAOE tidak ditemukan"
+        end
+        local ids = soilIds(plot)
+        if #ids == 0 then
+            return true, "Tidak ada soil di plot"
+        end
+        local ok, err = pcall(function()
+            harvestRemote:FireServer({ SoilIds = ids })
+        end)
+        if not ok then
+            return false, tostring(err)
+        end
+        FARM.harvests += 1
+        return true, string.format("Panen #%d: %d soil di %s", FARM.harvests, #ids, plot.Name)
+    end
+
+    -- Tanam seed ke semua soil plot. Hasil: jumlah terkirim (atau nil, pesan)
+    function FARM.plantAll()
+        if planting then
+            return nil, "Sedang menanam"
+        end
+        if not plot or not plot.Parent then
+            return nil, "Plot belum di-scan (SCAN PLOT dulu)"
+        end
+        local plantRemote = remote("RequestPlant")
+        if not plantRemote then
+            return nil, "Remote Farming.RequestPlant tidak ditemukan"
+        end
+        local seed = CFG.farmSeed:match("^%s*(.-)%s*$")
+        if seed == "" then
+            return nil, "Seed kosong"
+        end
+        planting, stopPlant = true, false
+        local ids = soilIds(plot)
+        local sent = 0
+        for index, soilId in ipairs(ids) do
+            if not ST.alive or stopPlant then
+                break
+            end
+            if pcall(function()
+                plantRemote:FireServer({ SoilId = soilId, SeedId = seed })
+            end) then
+                sent += 1
+            end
+            FARM.plantStatus = string.format("Tanam %s: %d/%d soil di %s", seed, index, #ids, plot.Name)
+            task.wait(CFG.farmPlantGap)
+        end
+        planting = false
+        if stopPlant then
+            stopPlant = false
+            FARM.plantStatus = string.format("Tanam DIHENTIKAN: %d/%d soil terkirim", sent, #ids)
+            return sent
+        end
+        FARM.plants += 1
+        FARM.plantStatus = string.format("Selesai tanam #%d: %d soil (%s) di %s", FARM.plants, sent, seed,
+            plot and plot.Name or "?")
+        return sent
+    end
+    function FARM.stopPlanting()
+        if planting then
+            stopPlant = true
+        end
+    end
+
+    -- ---------- JALAN LURUS ke titik (tahan W + arahkan kamera) ----------
+    -- Hasil: true = sampai, "stuck" = nyangkut, false = timeout / dihentikan
+    local function walkTo(target, onStatus)
+        local deadline = os.clock() + WALK_TIMEOUT
+        local _, root = C.get()
+        if not root then
+            return false
+        end
+        C.aim(root, target, "farm jalan", true)
+        local lastPosition, lastMove, nextCheck = root.Position, os.clock(), 0
+        while ST.active and ST.alive and os.clock() < deadline do
+            _, root = C.get()
+            if not root then
+                break
+            end
+            local left = AREA.flatDist(target, root.Position)
+            if left <= WALK_ARRIVE then
+                C.holdW(false)
+                return true
+            end
+            if os.clock() >= nextCheck then
+                nextCheck = os.clock() + 0.3
+                C.turnIfNeeded(root, target, "farm koreksi arah")
+                if (root.Position - lastPosition).Magnitude >= STUCK_DISTANCE then
+                    lastPosition, lastMove = root.Position, os.clock()
+                elseif os.clock() - lastMove > STUCK_TIME then
+                    C.holdW(false)
+                    return "stuck"
+                end
+            end
+            C.holdW(true)
+            if onStatus then
+                onStatus(left)
+            end
+            task.wait()
+        end
+        C.holdW(false)
+        return false
+    end
+
+    -- Nyangkut: ke titik terdekat lain, lanjut dari titik setelahnya
+    local function recover(stuckIndex)
+        local tried = { [stuckIndex] = true }
+        for attempt = 1, RECOVER_TRIES do
+            local _, root = C.get()
+            if not root or not ST.active then
+                return nil
+            end
+            local nearest, nearestDistance = nil, math.huge
+            for i, position in ipairs(paths) do
+                if not tried[i] then
+                    local d = AREA.flatDist(position, root.Position)
+                    if d < nearestDistance then
+                        nearest, nearestDistance = i, d
+                    end
+                end
+            end
+            if not nearest then
+                break
+            end
+            tried[nearest] = true
+            setStatus(string.format("Nyangkut! Ke titik terdekat %d (%.0f stud) [%d/%d]",
+                nearest, nearestDistance, attempt, RECOVER_TRIES))
+            currentIndex = nearest
+            if walkTo(paths[nearest]) == true then
+                return nearest + 1
+            end
+            C.press(Enum.KeyCode.Space)
+        end
+        return nil
+    end
+
+    -- Panen berulang tiap farmDelay selama stayTime (nil = selamanya). false = dihentikan
+    local function harvestFor(stayTime, label)
+        local stayUntil = stayTime and (os.clock() + stayTime) or math.huge
+        repeat
+            local ok, message = FARM.harvest()
+            if not ok then
+                message = "Lewati panen: " .. message
+            elseif CFG.farmPlantAfter then
+                setStatus(message .. " | tanam...")
+                local sent = FARM.plantAll()
+                if sent then
+                    message = message .. string.format(" | tanam %d soil", sent)
+                end
+            end
+            local nextHarvest = os.clock() + CFG.farmDelay
+            while os.clock() < nextHarvest and os.clock() < stayUntil do
+                if stayTime then
+                    setStatus(string.format("%s | %s | pindah %.0f dtk", label or "", message, stayUntil - os.clock()))
+                else
+                    setStatus(string.format("%s | panen lagi %.0f dtk", message, nextHarvest - os.clock()))
+                end
+                if not C.wait(0.5) then
+                    return false
+                end
+            end
+        until os.clock() >= stayUntil or not ST.active or not ST.alive
+        return ST.active and ST.alive
+    end
+
+    -- ALUR UTAMA (dipanggil loop utama selama AUTO FARM jalan)
+    function FARM.run()
+        while ST.active and ST.alive do
+            if not (CFG.farmRotate and #paths > 0) then
+                if not plot or not plot.Parent then
+                    if not FARM.scan() then
+                        C.wait(3)
+                    end
+                else
+                    harvestFor(nil)
+                end
+            else
+                local index = (startIndex and startIndex <= #paths) and startIndex or 1
+                startIndex = nil
+                while ST.active and ST.alive and CFG.farmRotate and #paths > 0 do
+                    if index > #paths then
+                        index = 1
+                    end
+                    currentIndex = index
+                    FARM.refresh()
+                    local result = walkTo(paths[index], function(left)
+                        setStatus(string.format("Jalan ke titik %d/%d (%.0f stud) | panen %d",
+                            index, #paths, left, FARM.harvests))
+                    end)
+                    if not ST.active then
+                        break
+                    end
+                    if result == "stuck" then
+                        index = recover(index) or (index + 1)
+                    elseif result == true and kinds[index] == "walk" then
+                        index += 1
+                    elseif result == true then
+                        if CFG.farmScanEach or not plot or not plot.Parent then
+                            FARM.scan()
+                        end
+                        if not harvestFor(CFG.farmStay, string.format("Titik %d/%d | %s", index, #paths,
+                            plot and plot.Name or "plot ?")) then
+                            break
+                        end
+                        index += 1
+                    else
+                        setStatus(string.format("Titik %d tidak tercapai, lanjut", index))
+                        index += 1
+                    end
+                end
+            end
+        end
+        C.holdW(false)
+        startIndex = currentIndex > 0 and currentIndex or nil
+        currentIndex = 0
+        FARM.refresh()
+    end
+    function FARM.onError()
+        startIndex = currentIndex > 0 and currentIndex or nil
+    end
+    function FARM.plotName()
+        return plot and plot.Parent and plot.Name or "-"
+    end
+    function FARM.pathText()
+        return #paths > 0 and string.format("%s%d titik", currentIndex > 0 and (currentIndex .. "/") or "", #paths) or "tanpa path"
+    end
+
+    -- ==========================================================
+    -- TAB AUTO FARM
+    -- ==========================================================
+    UI.buildApp = "farm"
+
+    -- PANEN
+    local page = UI.page("PANEN", 1)
+    UI.section(page, "PANEN")
+    UI.note(page, "Berdiri di plot-mu > SCAN PLOT > START. Tombol 8 = start/stop AUTO FARM.", 30)
+    UI.field(page, "farmRadius", "Radius scan soil (stud)")
+    UI.field(page, "farmDelay", "Jeda panen (dtk)")
+    UI.button(page, "SCAN PLOT", UI.COL.blue, function()
+        FARM.scan()
+    end)
+    FARM.plotInfo = UI.info(page, 40)
+    UI.toggle(page, function()
+        return "TANAM SETELAH PANEN: " .. (CFG.farmPlantAfter and "ON" or "OFF"),
+            CFG.farmPlantAfter and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.farmPlantAfter = not CFG.farmPlantAfter
+    end)
+
+    -- PATH
+    page = UI.page("PATH", 2)
+    UI.section(page, "ROTASI PATH")
+    UI.toggle(page, function()
+        return "ROTASI: " .. (CFG.farmRotate and "ON (keliling titik)" or "OFF (panen di tempat)"),
+            CFG.farmRotate and UI.COL.blue or UI.COL.gray
+    end, function()
+        CFG.farmRotate = not CFG.farmRotate
+    end)
+    UI.toggle(page, function()
+        return "SCAN PLOT TIAP TITIK: " .. (CFG.farmScanEach and "ON" or "OFF"),
+            CFG.farmScanEach and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.farmScanEach = not CFG.farmScanEach
+    end)
+    UI.field(page, "farmStay", "Waktu panen per titik (dtk)")
+    UI.buttonRow(page, {
+        { "+ TARGET", UI.COL.green, function()
+            FARM.addPoint("target")
+        end },
+        { "+ JALAN", UI.COL.gray, function()
+            FARM.addPoint("walk")
+        end },
+    })
+    UI.note(page, "TARGET = berhenti & panen. JALAN = titik lewat (taruh di belokan, jalannya lurus). "
+        .. "T/J = ganti jenis, COPY = pindah titik ke posisimu, X = hapus.", 44)
+    FARM.pathList = UI.list(page)
+    UI.section(page, "SIMPAN RUTE")
+    FARM.routeNameBox = UI.textBox(page, "nama rute, misal: kebun-1")
+    UI.button(page, "SAVE PATH", UI.COL.green, function()
+        FARM.saveRoute()
+    end, 28)
+    FARM.routeList = UI.list(page)
+
+    -- TANAM
+    page = UI.page("TANAM", 3)
+    UI.section(page, "AUTO PLANT")
+    local seedBox = UI.textBox(page, "nama seed, misal: Seed_Corn")
+    seedBox.Text = CFG.farmSeed
+    UI.connect(seedBox.FocusLost, function()
+        local seed = seedBox.Text:match("^%s*(.-)%s*$")
+        if seed ~= "" then
+            CFG.farmSeed = seed
+            SET.save()
+        end
+        seedBox.Text = CFG.farmSeed
+    end)
+    UI.field(page, "farmPlantGap", "Jeda antar soil (dtk)")
+    UI.buttonRow(page, {
+        { "TANAM SEKARANG", UI.COL.green, function()
+            task.spawn(function()
+                local sent, message = FARM.plantAll()
+                if not sent then
+                    FARM.plantStatus = message
+                end
+            end)
+        end },
+        { "STOP TANAM", UI.COL.red, function()
+            FARM.stopPlanting()
+            FARM.plantStatus = planting and "Menghentikan tanam..." or "Tanam berhenti"
+        end },
+    })
+    FARM.plantInfo = UI.info(page, 40)
+    UI.note(page, "Tanam memakai plot hasil SCAN PLOT. 'TANAM SETELAH PANEN' ada di tab PANEN.", 30)
+    FARM.plantStatus = "SCAN PLOT dulu di tab PANEN"
+
+    UI.buildApp = "hunt"
+
+    -- ---------- Titik & rute ----------
+    function FARM.addPoint(kind)
+        local _, root = C.get()
+        if not root then
+            setStatus("Karakter belum siap")
+            return
+        end
+        table.insert(paths, root.Position)
+        table.insert(kinds, kind)
+        savePaths()
+        setStatus(string.format("Titik %d (%s) disimpan", #paths, kind == "walk" and "JALAN" or "TARGET"))
+        FARM.refresh()
+    end
+
+    function FARM.saveRoute()
+        if #paths == 0 then
+            setStatus("Belum ada titik untuk disimpan")
+            return
+        end
+        local name = FARM.routeNameBox.Text:match("^%s*(.-)%s*$")
+        if name == "" then
+            name = "Rute " .. (#routes + 1)
+        end
+        local points = {}
+        for index, position in ipairs(paths) do
+            table.insert(points, { position.X, position.Y, position.Z, kinds[index] or "target" })
+        end
+        local replaced = false
+        for _, route in ipairs(routes) do
+            if route.name == name then
+                route.points, replaced = points, true
+            end
+        end
+        if not replaced then
+            table.insert(routes, { name = name, points = points })
+        end
+        FILE.save(ROUTES_FILE, routes)
+        setStatus(string.format("Rute '%s' %s (%d titik)", name, replaced and "ditimpa" or "disimpan", #points))
+        FARM.refresh()
+    end
+
+    local function loadRoute(route)
+        if ST.active and ST.app == "farm" then
+            setStatus("STOP auto farm dulu sebelum ganti rute")
+            return
+        end
+        paths, kinds = {}, {}
+        for _, point in ipairs(route.points or {}) do
+            table.insert(paths, Vector3.new(point[1], point[2], point[3]))
+            table.insert(kinds, point[4] == "walk" and "walk" or "target")
+        end
+        savePaths()
+        setStatus(string.format("Rute '%s' dimuat (%d titik)", route.name, #paths))
+        FARM.refresh()
+    end
+
+    -- Perbarui tampilan tab farm
+    function FARM.refresh()
+        FARM.plotInfo.Text = plot and plot.Parent and string.format("Plot: %s\nPanen %d kali | tanam %d kali",
+            plot.Name, FARM.harvests, FARM.plants) or "Plot: belum di-scan"
+        FARM.plotInfo.TextColor3 = plot and UI.COL.text or UI.COL.dim
+
+        UI.clearList(FARM.pathList)
+        if #paths == 0 then
+            UI.listRow(FARM.pathList, "Belum ada titik (ROTASI butuh titik)", UI.COL.dim, {})
+        end
+        for index, position in ipairs(paths) do
+            local isTarget = kinds[index] ~= "walk"
+            local row = UI.listRow(FARM.pathList,
+                string.format("%s%d. %s (%.0f, %.0f)", index == currentIndex and "> " or "", index,
+                    isTarget and "TARGET" or "jalan", position.X, position.Z),
+                isTarget and Color3.fromRGB(140, 255, 140) or Color3.fromRGB(150, 200, 255),
+                {
+                    { isTarget and "T" or "J", isTarget and UI.COL.green or UI.COL.gray, function()
+                        kinds[index] = isTarget and "walk" or "target"
+                        savePaths()
+                        FARM.refresh()
+                    end, 26 },
+                    { "COPY", UI.COL.blue, function()
+                        local _, root = C.get()
+                        if root then
+                            paths[index] = root.Position
+                            savePaths()
+                            setStatus(string.format("Titik %d dipindah ke posisimu", index))
+                            FARM.refresh()
+                        end
+                    end, 44 },
+                    { "X", UI.COL.red, function()
+                        table.remove(paths, index)
+                        table.remove(kinds, index)
+                        savePaths()
+                        FARM.refresh()
+                    end, 26 },
+                }, index)
+            if index == currentIndex then
+                row.BackgroundColor3 = UI.COL.blue
+            end
+        end
+
+        UI.clearList(FARM.routeList)
+        if #routes == 0 then
+            UI.listRow(FARM.routeList, "Belum ada rute. Isi nama > SAVE PATH", UI.COL.dim, {})
+        end
+        for index, route in ipairs(routes) do
+            local targets = 0
+            for _, point in ipairs(route.points or {}) do
+                if point[4] ~= "walk" then
+                    targets += 1
+                end
+            end
+            UI.listRow(FARM.routeList,
+                string.format("%s (%d titik, %d target)", tostring(route.name), #(route.points or {}), targets),
+                UI.COL.text,
+                {
+                    { "PILIH", UI.COL.blue, function()
+                        loadRoute(route)
+                    end, 46 },
+                    { "X", UI.COL.red, function()
+                        table.remove(routes, index)
+                        FILE.save(ROUTES_FILE, routes)
+                        FARM.refresh()
+                    end, 26 },
+                }, index)
+        end
+    end
+    FARM.refresh()
+
+    -- Status tanam diperbarui 2x per detik saat tab TANAM terbuka
+    task.spawn(function()
+        while ST.alive do
+            if UI.currentTab == "TANAM" and FARM.plantInfo then
+                FARM.plantInfo.Text = FARM.plantStatus or ""
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+setupFarm()
+
+-- ==========================================================
 -- START / STOP / MINIMIZE
 -- ==========================================================
 function UI.onFieldChanged(key, old, value)
@@ -3419,7 +4073,7 @@ end
 
 -- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > jalan balik
 UI.connect(player.CharacterAdded, function()
-    if ST.active then
+    if ST.active and ST.app == "hunt" then
         ST.respawned = true
         C.holdW(false)
         ST.wHeld = false
@@ -3433,10 +4087,13 @@ function UI.onTabShown(name)
         UI.refreshArea()
     elseif name == "SAVE" then
         UI.refreshProfiles()
+    elseif name == "PANEN" or name == "PATH" then
+        FARM.refresh()
     end
 end
 
 function HUNT.start()
+    ST.app = "hunt"
     ST.active = true
     ST.state = "hunt"
     ST.lastRestAt = os.clock()
@@ -3460,16 +4117,36 @@ function HUNT.stop(reason)
     UI.minimize(false) -- kembali ke window penuh
 end
 
-function HUNT.toggle()
+function FARM.start()
+    ST.app = "farm"
+    ST.active = true
+    ST.state = "farm"
+    setStatus("Mulai auto farm")
+    UI.minimize(true)
+end
+
+-- START / STOP satu fitur. Hanya 1 fitur boleh jalan (sama-sama menggerakkan karakter):
+-- START fitur lain saat satu jalan = yang jalan dihentikan dulu.
+function HUNT.toggleApp(app)
     if os.clock() - ST.lastToggle < 0.6 then
         return -- anti dobel klik
     end
     ST.lastToggle = os.clock()
-    if ST.active then
+    if ST.active and ST.app == app then
         HUNT.stop()
+        return
+    end
+    if ST.active then
+        HUNT.stop("Ganti fitur")
+    end
+    if app == "farm" then
+        FARM.start()
     else
         HUNT.start()
     end
+end
+function HUNT.toggle()
+    HUNT.toggleApp("hunt")
 end
 
 function HUNT.exit()
@@ -3486,8 +4163,14 @@ function HUNT.exit()
 end
 _G.StopAutoHuntV2 = HUNT.exit
 
-UI.connect(UI.startButton.Activated, HUNT.toggle)
-UI.connect(UI.miniStop.Activated, HUNT.toggle)
+-- START di window = fitur yang sedang dibuka di menu atas
+UI.connect(UI.startButton.Activated, function()
+    HUNT.toggleApp(UI.currentApp)
+end)
+-- STOP di window kecil = hentikan apa pun yang jalan
+UI.connect(UI.miniStop.Activated, function()
+    HUNT.toggleApp(ST.active and ST.app or UI.currentApp)
+end)
 UI.connect(UI.miniOpen.Activated, function()
     UI.minimize(false)
 end)
@@ -3500,7 +4183,9 @@ UI.connect(UIS.InputBegan, function(input, gameProcessed)
         return
     end
     if input.KeyCode == Enum.KeyCode.Zero then
-        HUNT.toggle()
+        HUNT.toggleApp("hunt")
+    elseif input.KeyCode == Enum.KeyCode.Eight then
+        HUNT.toggleApp("farm")
     elseif input.KeyCode == Enum.KeyCode.End then
         HUNT.exit()
     end
@@ -3519,15 +4204,26 @@ task.spawn(function()
             local areaText = AREA.cur and string.format("area %d/%d r%d", AREA.index, #AREA.list, AREA.cur.r) or "tanpa area"
             UI.stateLabel.Text = info[1]
             UI.stateLabel.TextColor3 = info[2]
-            UI.statsLabel.Text = string.format("%s | Kill %d | Drop %d | %s", hpText, ST.kills, ST.picked, areaText)
+            local farmView = (ST.active and ST.app == "farm") or (not ST.active and UI.currentApp == "farm")
+            if farmView then
+                UI.statsLabel.Text = string.format("Panen %d | Tanam %d | Plot %s | %s", FARM.harvests, FARM.plants,
+                    FARM.plotName(), FARM.pathText())
+            else
+                UI.statsLabel.Text = string.format("%s | Kill %d | Drop %d | %s", hpText, ST.kills, ST.picked, areaText)
+            end
             local detail = ST.status
             if ST.playerWarn and ST.state == "hunt" then
                 detail = detail .. "\n! " .. ST.playerWarn
             end
             UI.detailLabel.Text = detail
-            UI.startButton.Text = ST.active and "STOP" or "START"
-            UI.startButton.BackgroundColor3 = ST.active and UI.COL.red or UI.COL.green
-            UI.miniState.Text = string.format("%s  |  %s  |  Kill %d", info[1], hpText, ST.kills)
+            local runningHere = ST.active and ST.app == UI.currentApp
+            UI.startButton.Text = runningHere and "STOP" or "START"
+            UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
+            if ST.app == "farm" then
+                UI.miniState.Text = string.format("%s  |  Panen %d  |  %s", info[1], FARM.harvests, FARM.plotName())
+            else
+                UI.miniState.Text = string.format("%s  |  %s  |  Kill %d", info[1], hpText, ST.kills)
+            end
             UI.miniState.TextColor3 = info[2]
             UI.miniDetail.Text = detail
             UI.miniStop.Text = ST.active and "STOP" or "START"
@@ -3573,13 +4269,22 @@ do
         end
     end
 end
-UI.showTab("HUNT")
+UI.showApp("hunt")
 UI.refreshArea()
 
 -- Loop utama
 task.spawn(function()
     while ST.alive do
-        if ST.active then
+        if ST.active and ST.app == "farm" then
+            local ok, err = pcall(FARM.run)
+            if not ok then
+                C.holdW(false)
+                FARM.onError()
+                warn("[Auto Farm] error, diulang otomatis: " .. tostring(err))
+                setStatus("Error, mengulang otomatis... (lihat F9)")
+                C.wait(1)
+            end
+        elseif ST.active then
             PLR.pauseIfNear()
             local ok, err = pcall(HUNT.once)
             if not ok then
