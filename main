@@ -142,7 +142,7 @@ local CFG = {
     warriorMode = false,
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
-    mpRestMode = "normal",
+    mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
 
     -- ===== AUTO FARM (disimpan per akun & ikut profil) =====
     farmRadius = 30,      -- radius cari soil dari karakter (stud)
@@ -152,7 +152,10 @@ local CFG = {
     farmRotate = true,    -- ROTASI: keliling titik path (kalau ada titik)
     farmScanEach = true,  -- scan plot ulang di tiap titik TARGET
     farmPlantAfter = false, -- tanam lagi setelah tiap panen
-    farmSeed = "Seed_Corn", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
+    farmSeed = "Seed_Corn",
+    farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
+    farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
+    farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
 }
 
 -- Mode awal tiap jenis mob ("target" = Incar, "avoid" = Hindari). Pilihan di MOB LIST disimpan.
@@ -235,11 +238,12 @@ local SET = {
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
         restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 }, restNearRadius = { min = 5 },
         farmRadius = { min = 1 }, farmDelay = { min = 1 }, farmStay = { min = 1 }, farmPlantGap = { min = 0.1 },
+        farmCollectEvery = { min = 3 }, farmCollectGap = { min = 0.1 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -3520,7 +3524,7 @@ function PROFILE.onChanged()
 end
 
 -- ==========================================================
--- AUTO FARM (dari auto_farm.lua): panen + tanam + rotasi path
+-- AUTO FARM (dari auto_farm.lua): panen + tanam + rotasi path + TERNAK (collect hewan)
 -- ==========================================================
 -- PANEN : SCAN PLOT = soil_ terdekat (dalam radius) > naik ke plot FarmSoils_Plot..
 --         > semua soil_ di plot dipanen lewat Remotes.Farming.RequestHarvestAOE { SoilIds }
@@ -3966,6 +3970,234 @@ local function setupFarm()
     FARM.plantInfo = UI.info(page, 40)
     UI.note(page, "Tanam memakai plot hasil SCAN PLOT. 'TANAM SETELAH PANEN' ada di tab PANEN.", 30)
     FARM.plantStatus = "SCAN PLOT dulu di tab PANEN"
+
+    -- ==========================================================
+    -- TERNAK (auto sheer / collect hasil hewan)
+    -- ==========================================================
+    -- Remotes.Livestock.RequestCollect { SlotId = "24", AnimalUniqueId = "<id>" }
+    -- AnimalUniqueId = dari nama Livestock_<Hewan>_<id> di workspace.Plots.Plot_N.PlacedItems
+    -- SlotId = nomor KANDANG tempat hewan itu (2 hewan di kandang sama = slot sama), dicari otomatis
+    --          dari atribut / value / nama kandang. CEK SLOT = cetak data kandang ke F9 untuk dicek.
+    local livePlot = nil
+    local animals = {} -- { visual, kind, id, slot, slotFrom }
+    FARM.collectStatus = "SCAN PLOT TERNAK dulu (berdiri di plot-mu)"
+    FARM.collects = 0
+
+    -- Anak langsung PlacedItems yang berisi hewan ini (= kandang)
+    local function penOf(visual)
+        local node = visual
+        while node and node.Parent and node.Parent.Name ~= "PlacedItems" do
+            node = node.Parent
+        end
+        return node and node.Parent and node or nil
+    end
+    -- SlotId kandang: atribut berisi "slot" (kandang dulu, lalu induk, lalu hewan) > value SlotId > angka di nama kandang
+    local function slotOf(visual)
+        local pen = penOf(visual)
+        for _, object in ipairs({ pen, visual.Parent, visual }) do
+            if object then
+                for name, value in pairs(object:GetAttributes()) do
+                    if name:lower():find("slot") then
+                        return tostring(value), object.Name .. " @" .. name
+                    end
+                end
+            end
+        end
+        local value = pen and pen:FindFirstChild("SlotId", true)
+        if value and value:IsA("ValueBase") then
+            return tostring(value.Value), "value " .. value:GetFullName()
+        end
+        local digits = pen and pen.Name:match("(%d+)$")
+        if digits then
+            return digits, "nama kandang " .. pen.Name
+        end
+        return nil, "tidak ketemu"
+    end
+
+    function FARM.scanLivestock()
+        local _, root = C.get()
+        local plots = workspace:FindFirstChild("Plots")
+        if not root or not plots then
+            FARM.collectStatus = not plots and "workspace.Plots tidak ada" or "Karakter belum siap"
+            return false
+        end
+        -- Plot terdekat dari karakter (dilihat dari barang di PlacedItems)
+        local best, bestDistance = nil, math.huge
+        for _, plotModel in ipairs(plots:GetChildren()) do
+            local placed = plotModel:FindFirstChild("PlacedItems")
+            for _, item in ipairs(placed and placed:GetChildren() or {}) do
+                local position = positionOf(item)
+                local distance = position and AREA.flatDist(position, root.Position)
+                if distance and distance < bestDistance then
+                    best, bestDistance = plotModel, distance
+                end
+            end
+        end
+        if not best then
+            FARM.collectStatus = "Tidak ada plot dengan PlacedItems"
+            return false
+        end
+        livePlot = best
+        animals = {}
+        for _, object in ipairs(best.PlacedItems:GetDescendants()) do
+            local kind, id = object.Name:match("^Livestock_([^_]+)_(.+)$")
+            if kind and id then
+                local slot, from = slotOf(object)
+                table.insert(animals, { visual = object, kind = kind, id = id, slot = slot, slotFrom = from })
+            end
+        end
+        local missing = 0
+        for _, animal in ipairs(animals) do
+            if not animal.slot then
+                missing += 1
+            end
+        end
+        FARM.collectStatus = string.format("%s: %d hewan%s", best.Name, #animals,
+            missing > 0 and string.format(" (%d tanpa slot, tekan CEK SLOT)", missing) or "")
+        print("[Auto Farm] ternak: " .. FARM.collectStatus)
+        FARM.refreshLivestock()
+        return true
+    end
+
+    -- Cetak data kandang hewan pertama per kandang (untuk memastikan SlotId)
+    function FARM.checkSlots()
+        local lines = { "[Auto Farm] cek slot ternak:" }
+        local seen = {}
+        for _, animal in ipairs(animals) do
+            local pen = penOf(animal.visual)
+            if pen and not seen[pen] then
+                seen[pen] = true
+                local attributes = {}
+                for name, value in pairs(pen:GetAttributes()) do
+                    table.insert(attributes, name .. "=" .. tostring(value))
+                end
+                table.insert(lines, string.format("  kandang %s (%s) | atribut: %s | slot terpakai: %s (%s)",
+                    pen.Name, pen.ClassName, #attributes > 0 and table.concat(attributes, ", ") or "-",
+                    tostring(animal.slot), tostring(animal.slotFrom)))
+                local hewan = {}
+                for name, value in pairs(animal.visual:GetAttributes()) do
+                    table.insert(hewan, name .. "=" .. tostring(value))
+                end
+                if #hewan > 0 then
+                    table.insert(lines, "    atribut hewan: " .. table.concat(hewan, ", "))
+                end
+            end
+        end
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        FARM.collectStatus = "Data kandang dicetak di F9 & disalin"
+    end
+
+    local collecting = false
+    function FARM.collectAll()
+        if collecting then
+            return
+        end
+        if #animals == 0 or not livePlot or not livePlot.Parent then
+            if not FARM.scanLivestock() then
+                return
+            end
+        end
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local livestock = remotes and remotes:FindFirstChild("Livestock")
+        local collectRemote = livestock and livestock:FindFirstChild("RequestCollect")
+        if not collectRemote then
+            FARM.collectStatus = "Remote Livestock.RequestCollect tidak ditemukan"
+            return
+        end
+        collecting = true
+        local sent = 0
+        for index, animal in ipairs(animals) do
+            if not ST.alive then
+                break
+            end
+            if animal.slot and animal.visual.Parent then
+                if pcall(function()
+                    collectRemote:FireServer({ SlotId = animal.slot, AnimalUniqueId = animal.id })
+                end) then
+                    sent += 1
+                end
+                FARM.collectStatus = string.format("Collect %d/%d: %s (slot %s)", index, #animals, animal.kind, animal.slot)
+                task.wait(CFG.farmCollectGap)
+            end
+        end
+        collecting = false
+        FARM.collects += 1
+        FARM.collectStatus = string.format("Collect #%d: %d hewan dikirim | %s", FARM.collects, sent, os.date("%H:%M:%S"))
+        -- Hewan bisa berubah (dijual / ditambah): scan ulang di putaran berikutnya
+        animals = {}
+    end
+
+    -- AUTO COLLECT jalan sendiri di belakang (tidak perlu START, tidak menggerakkan karakter)
+    task.spawn(function()
+        local nextCollect = 0
+        while ST.alive do
+            if CFG.farmAutoCollect and os.clock() >= nextCollect then
+                nextCollect = os.clock() + CFG.farmCollectEvery
+                pcall(FARM.collectAll)
+            end
+            task.wait(1)
+        end
+    end)
+
+    page = UI.page("TERNAK", 4)
+    UI.section(page, "AUTO COLLECT TERNAK (sheer, telur, dll)")
+    UI.note(page, "Berdiri di plot-mu > SCAN PLOT TERNAK. Auto collect jalan sendiri (tanpa START), "
+        .. "bisa bareng hunt / panen.", 44)
+    UI.buttonRow(page, {
+        { "SCAN PLOT TERNAK", UI.COL.blue, function()
+            FARM.scanLivestock()
+        end },
+        { "CEK SLOT (F9)", UI.COL.gray, function()
+            if #animals == 0 then
+                FARM.scanLivestock()
+            end
+            FARM.checkSlots()
+        end },
+    })
+    UI.button(page, "COLLECT SEKARANG", UI.COL.green, function()
+        task.spawn(FARM.collectAll)
+    end)
+    UI.toggle(page, function()
+        return "AUTO COLLECT: " .. (CFG.farmAutoCollect and "ON" or "OFF"),
+            CFG.farmAutoCollect and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.farmAutoCollect = not CFG.farmAutoCollect
+    end)
+    UI.field(page, "farmCollectEvery", "Collect tiap (dtk)")
+    UI.field(page, "farmCollectGap", "Jeda antar hewan (dtk)")
+    FARM.collectInfo = UI.info(page, 40)
+    FARM.animalList = UI.list(page)
+
+    function FARM.refreshLivestock()
+        UI.clearList(FARM.animalList)
+        if #animals == 0 then
+            UI.listRow(FARM.animalList, "Belum di-scan / tidak ada hewan", UI.COL.dim, {})
+        end
+        for index, animal in ipairs(animals) do
+            if index > 40 then
+                UI.listRow(FARM.animalList, string.format("... +%d hewan lagi", #animals - 40), UI.COL.dim, {}, index)
+                break
+            end
+            UI.listRow(FARM.animalList,
+                string.format("%s | slot %s | %s", animal.kind, animal.slot or "?", animal.id:sub(1, 8)),
+                animal.slot and UI.COL.text or Color3.fromRGB(255, 140, 140), {}, index)
+        end
+    end
+    FARM.refreshLivestock()
+
+    -- Status ternak 2x per detik saat tab TERNAK terbuka
+    task.spawn(function()
+        while ST.alive do
+            if UI.currentTab == "TERNAK" and FARM.collectInfo then
+                FARM.collectInfo.Text = FARM.collectStatus or ""
+            end
+            task.wait(0.5)
+        end
+    end)
 
     UI.buildApp = "hunt"
 
