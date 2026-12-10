@@ -153,6 +153,7 @@ local CFG = {
     farmScanEach = true,  -- scan plot ulang di tiap titik TARGET
     farmPlantAfter = false, -- tanam lagi setelah tiap panen
     farmSeed = "Seed_Corn",
+    farmLockCam = false,     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
     farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
     farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
     farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
@@ -243,7 +244,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -3722,41 +3723,62 @@ local function setupFarm()
 
     -- ---------- JALAN LURUS ke titik (tahan W + arahkan kamera) ----------
     -- Hasil: true = sampai, "stuck" = nyangkut, false = timeout / dihentikan
+    -- LOCK KAMERA ON: kamera tidak disentuh script, karakter digerakkan Humanoid:MoveTo
+    -- (diulang tiap 1 detik karena MoveTo berhenti sendiri setelah ~8 detik).
+    -- LOCK KAMERA OFF: tahan W + kamera diarahkan saat belok (cara lama).
+    local function stopMoving(humanoid, root)
+        C.holdW(false)
+        if CFG.farmLockCam and humanoid and root then
+            humanoid:MoveTo(root.Position)
+        end
+    end
     local function walkTo(target, onStatus)
         local deadline = os.clock() + WALK_TIMEOUT
-        local _, root = C.get()
+        local _, root, humanoid = C.get()
         if not root then
             return false
         end
-        C.aim(root, target, "farm jalan", true)
-        local lastPosition, lastMove, nextCheck = root.Position, os.clock(), 0
+        local lockCam = CFG.farmLockCam
+        if not lockCam then
+            C.aim(root, target, "farm jalan", true)
+        end
+        local lastPosition, lastMove, nextCheck, nextMoveTo = root.Position, os.clock(), 0, 0
         while ST.active and ST.alive and os.clock() < deadline do
-            _, root = C.get()
+            _, root, humanoid = C.get()
             if not root then
                 break
             end
             local left = AREA.flatDist(target, root.Position)
             if left <= WALK_ARRIVE then
-                C.holdW(false)
+                stopMoving(humanoid, root)
                 return true
             end
             if os.clock() >= nextCheck then
                 nextCheck = os.clock() + 0.3
-                C.turnIfNeeded(root, target, "farm koreksi arah")
+                if not lockCam then
+                    C.turnIfNeeded(root, target, "farm koreksi arah")
+                end
                 if (root.Position - lastPosition).Magnitude >= STUCK_DISTANCE then
                     lastPosition, lastMove = root.Position, os.clock()
                 elseif os.clock() - lastMove > STUCK_TIME then
-                    C.holdW(false)
+                    stopMoving(humanoid, root)
                     return "stuck"
                 end
             end
-            C.holdW(true)
+            if lockCam then
+                if os.clock() >= nextMoveTo then
+                    nextMoveTo = os.clock() + 1
+                    humanoid:MoveTo(target)
+                end
+            else
+                C.holdW(true)
+            end
             if onStatus then
                 onStatus(left)
             end
             task.wait()
         end
-        C.holdW(false)
+        stopMoving(humanoid, root)
         return false
     end
 
@@ -3787,7 +3809,7 @@ local function setupFarm()
             if walkTo(paths[nearest]) == true then
                 return nearest + 1
             end
-            C.press(Enum.KeyCode.Space)
+            C.press(Enum.KeyCode.Space) -- lompat (tombol spasi, tidak menyentuh kamera)
         end
         return nil
     end
@@ -3919,6 +3941,12 @@ local function setupFarm()
             CFG.farmScanEach and UI.COL.green or UI.COL.gray
     end, function()
         CFG.farmScanEach = not CFG.farmScanEach
+    end)
+    UI.toggle(page, function()
+        return "LOCK KAMERA: " .. (CFG.farmLockCam and "ON (kamera bebas, jalan MoveTo)" or "OFF (W + putar kamera)"),
+            CFG.farmLockCam and UI.COL.purple or UI.COL.gray
+    end, function()
+        CFG.farmLockCam = not CFG.farmLockCam
     end)
     UI.field(page, "farmStay", "Waktu panen per titik (dtk)")
     UI.buttonRow(page, {
