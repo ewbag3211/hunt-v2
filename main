@@ -163,6 +163,10 @@ CFG.DEFAULT_MOB_MODES = {
     KettleBeetle = "avoid",
 }
 
+-- Jenis mob yang SELALU tampil di MOB LIST walau belum terlihat (mob jarang / jauh),
+-- supaya modenya bisa diatur dari awal. Jenis yang pernah diatur modenya juga selalu tampil.
+CFG.ALWAYS_SHOW_MOBS = { "Parasol", "Nocturne" }
+
 -- Drop utama (cukup sebagian nama, spasi & huruf besar/kecil diabaikan)
 CFG.WATCH_DROPS = {
     { keyword = "RustyGear", color = Color3.fromRGB(0, 230, 255), label = "Rusty Gear" },
@@ -3205,6 +3209,14 @@ function UI.mobRow(mobType)
         PROFILE.touch()
     end)
     return entry
+end
+
+-- Baris yang selalu ada: ALWAYS_SHOW_MOBS + semua jenis yang punya mode tersimpan
+for _, mobType in ipairs(CFG.ALWAYS_SHOW_MOBS) do
+    UI.mobRow(mobType)
+end
+for mobType in pairs(MOB.modes) do
+    UI.mobRow(mobType)
 end
 
 -- Hitung jenis mob tiap 2 detik (total di map | di dalam area)
