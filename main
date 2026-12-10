@@ -117,6 +117,7 @@ local CFG = {
     buffHold = 4,
     buffInterval = 75,
     avoidWalk = 20,    -- jalan memutar kalau jalur lewat sedekat ini dari mob "Hindari" (stud). 0 = mati
+    aggroRadius = 20,  -- mob INCAR (bukan semua mob) sedekat ini dari karakter ikut diserang (stud). 0 = mati
     preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
     areaMinMobs = 3,   -- MULTI AREA: mob incar di area aktif < ini = pindah area
     areaMinStay = 30,  -- minimal di satu area sebelum boleh pindah (detik)
@@ -224,7 +225,7 @@ local SET = {
     boxes = {},
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
-        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, avoidWalk = { min = 0 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -1040,6 +1041,26 @@ end
 MOB.DIRECTION_TEXT = { front = "depan", right = "kanan", left = "kiri", back = "belakang" }
 
 -- Mob "Opsional" terdekat dalam OPTIONAL_RADIUS (jarak atau nil)
+-- Mob INCAR yang hidup dalam radius dari karakter (mob nyasar / ikut aggro).
+-- Tidak dibatasi area / prioritas: mob yang sudah menyerang kita tetap dilawan.
+function MOB.nearbyTargets(position, radius)
+    local list = {}
+    if radius <= 0 then
+        return list
+    end
+    local folder = MOB.folder()
+    for _, container in ipairs(folder and folder:GetChildren() or {}) do
+        local mobType = MOB.typeOf(container)
+        if mobType and MOB.modes[mobType] == "target" and MOB.alive(container) and not MOB.isSkipped(container) then
+            local mobPosition = MOB.pos(container)
+            if mobPosition and AREA.flatDist(mobPosition, position) <= radius then
+                table.insert(list, container)
+            end
+        end
+    end
+    return list
+end
+
 function MOB.nearestOptional(position)
     local best = nil
     for _, container in ipairs(MOB.all()) do
@@ -1298,7 +1319,8 @@ function WALK.step(walker, root, target, targetPosition)
         end
         C.turnIfNeeded(root, point.position, "koreksi arah jalan")
         -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
-        if os.clock() >= ST.nextOptionalHit and MOB.nearestOptional(root.Position) then
+        if os.clock() >= ST.nextOptionalHit and (MOB.nearestOptional(root.Position)
+            or (ST.state == "hunt" and #MOB.nearbyTargets(root.Position, CFG.aggroRadius) > 0)) then
             C.press(CFG.ATTACK_KEY)
             ST.nextOptionalHit = os.clock() + CFG.attackGap
         end
@@ -2058,10 +2080,11 @@ function HUNT.once()
     local warrior = CFG.warriorMode
 
     -- Mob grup yang masih hidup DAN masih di area
+    local extra = {} -- mob incar nyasar yang ikut masuk grup (tidak dibatasi area)
     local function aliveList()
         local list = {}
         for _, mob in ipairs(group) do
-            if MOB.aliveInArea(mob) then
+            if (extra[mob] and MOB.alive(mob)) or MOB.aliveInArea(mob) then
                 table.insert(list, mob)
             end
         end
@@ -2162,9 +2185,26 @@ function HUNT.once()
         walker.waypoints = nil
     end
 
-    -- G. Serang sampai semua mob grup hilang
+    -- G. Serang sampai semua mob grup hilang.
+    --    Mob INCAR lain yang masuk radius aggro (ikut tersenggol) dimasukkan ke grup: tetap diserang.
     local nextAttack = 0
+    local nextAggroCheck = 0
     while not shouldStop() do
+        if CFG.aggroRadius > 0 and os.clock() >= nextAggroCheck then
+            nextAggroCheck = os.clock() + 0.5
+            local _, aggroRoot = C.get()
+            if aggroRoot then
+                for _, mob in ipairs(MOB.nearbyTargets(aggroRoot.Position, CFG.aggroRadius)) do
+                    if not table.find(group, mob) then
+                        table.insert(group, mob)
+                        extra[mob] = true
+                        total += 1
+                        deadline += CFG.huntTimeout
+                        print("[Auto Hunt V2] mob incar dekat (" .. CFG.aggroRadius .. " stud) ikut diserang: " .. MOB.label(mob))
+                    end
+                end
+            end
+        end
         local alive = aliveList()
         if #alive == 0 then
             break
@@ -2743,7 +2783,8 @@ do
     -- START (menjalankan fitur yang sedang dibuka). Sidebar tab dibuat per fitur (UI.sidebarFor)
     UI.startButton = UI.round(UI.make("TextButton", {
         Size = UDim2.new(0, 104, 0, 48), Position = UDim2.new(0, 10, 1, -58), BackgroundColor3 = UI.COL.green,
-        Text = "START", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 15,
+        Text = "START", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 14,
+        TextWrapped = true,
     }, UI.main), 8)
 
     -- Isi tab
@@ -2892,6 +2933,7 @@ do
     UI.field(page, "buffHold", "Tahan E skill 2 (dtk)")
     UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
     UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
+    UI.field(page, "aggroRadius", "Ikut serang Incar dalam (stud)")
     UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
 end
 
@@ -4217,7 +4259,8 @@ task.spawn(function()
             end
             UI.detailLabel.Text = detail
             local runningHere = ST.active and ST.app == UI.currentApp
-            UI.startButton.Text = runningHere and "STOP" or "START"
+            local appName = UI.currentApp == "farm" and "FARM" or "HUNT"
+            UI.startButton.Text = (runningHere and "STOP\n" or "START\n") .. appName
             UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
             if ST.app == "farm" then
                 UI.miniState.Text = string.format("%s  |  Panen %d  |  %s", info[1], FARM.harvests, FARM.plotName())
