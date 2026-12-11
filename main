@@ -3670,7 +3670,7 @@ local function setupFarm()
     --   * slot berbeda dari yang terakhir dipakai script, atau
     --   * game memakai Tool dan tangan sedang kosong (misal habis respawn / ganti senjata)
     FARM.quickSlot = nil
-    function FARM.useSlot(slot)
+    function FARM.useSlot(slot, force)
         slot = math.floor(tonumber(slot) or 0)
         if slot <= 0 then
             return
@@ -3679,7 +3679,9 @@ local function setupFarm()
         local holding = character and character:FindFirstChildOfClass("Tool") ~= nil
         local backpack = player:FindFirstChildOfClass("Backpack")
         local usesTools = holding or (backpack and backpack:FindFirstChildOfClass("Tool") ~= nil)
-        if FARM.quickSlot == slot and (holding or not usesTools) then
+        if not force and FARM.quickSlot == slot and (holding or not usesTools) then
+            print(string.format("[Auto Farm] quick slot %d dilewati: dianggap sudah dipegang (Tool di tangan: %s)",
+                slot, holding and "ya" or "tidak"))
             return -- alat ini sudah dipegang
         end
         local remotes = ReplicatedStorage:FindFirstChild("Remotes")
@@ -3967,6 +3969,12 @@ local function setupFarm()
     UI.field(page, "farmRadius", "Radius scan soil (stud)")
     UI.field(page, "farmDelay", "Jeda panen (dtk)")
     UI.field(page, "farmToolSlot", "Quick slot alat panen (0=mati)")
+    UI.button(page, "TES PAKAI SLOT PANEN", UI.COL.purple, function()
+        task.spawn(function()
+            FARM.useSlot(CFG.farmToolSlot, true)
+            setStatus("Quick slot " .. CFG.farmToolSlot .. " dikirim (cek apakah alat terpasang)")
+        end)
+    end, 28)
     UI.button(page, "SCAN PLOT", UI.COL.blue, function()
         FARM.scan()
     end)
@@ -4262,6 +4270,12 @@ local function setupFarm()
     UI.field(page, "farmCollectEvery", "Collect tiap (dtk)")
     UI.field(page, "farmCollectGap", "Jeda antar hewan (dtk)")
     UI.field(page, "farmLiveSlot", "Quick slot alat ternak (0=mati)")
+    UI.button(page, "TES PAKAI SLOT TERNAK", UI.COL.purple, function()
+        task.spawn(function()
+            FARM.useSlot(CFG.farmLiveSlot, true)
+            FARM.collectStatus = "Quick slot " .. CFG.farmLiveSlot .. " dikirim (cek apakah alat terpasang)"
+        end)
+    end, 28)
     FARM.collectInfo = UI.info(page, 40)
     FARM.animalList = UI.list(page)
 
