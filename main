@@ -131,6 +131,8 @@ local CFG = {
     archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
     archerRetreatMax = 15, -- ARCHER: maksimal jalan balik ke posisi awal per putaran (detik)
     archerBuffEvery = false, -- ARCHER: true = buff (2 + tahan E) di SETIAP kombo, false = ikut Interval skill 2
+    faceMode = true,       -- ARAH: true = putar badan karakter + jalan MoveTo (kamera tidak disentuh)
+                           --       false = putar kamera + tahan W (cara lama)
     houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
     houndLvWhirlwind = 18, -- HOUND: level Skill_Whirlwind
     archerRemote = true,   -- ARCHER: pakai remote Combat.RequestSkill (false = pakai tombol 2/E/R/5/3)
@@ -275,7 +277,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "faceMode" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -420,12 +422,44 @@ function C.attackHit(warrior)
     end
 end
 
+-- "Jalan maju":
+--   mode KAMERA : tahan tombol W (maju ke arah kamera)
+--   mode FACING : Humanoid:MoveTo ke titik 10 stud di depan badan karakter, diperbarui tiap 0,15 dtk
+--                 (maju ke arah badan menghadap; kamera tidak disentuh)
+C.moverRunning = false
 function C.holdW(down)
     if down == ST.wHeld then
         return
     end
     ST.wHeld = down
-    VIM:SendKeyEvent(down, Enum.KeyCode.W, false, game)
+    if not CFG.faceMode then
+        VIM:SendKeyEvent(down, Enum.KeyCode.W, false, game)
+        return
+    end
+    local _, root, humanoid = C.get()
+    if not down then
+        if humanoid and root then
+            humanoid:MoveTo(root.Position) -- berhenti di tempat
+        end
+        return
+    end
+    if C.moverRunning then
+        return
+    end
+    C.moverRunning = true
+    task.spawn(function()
+        while ST.wHeld and ST.alive and CFG.faceMode do
+            local _, r, h = C.get()
+            if r and h then
+                local look = r.CFrame.LookVector * FLAT
+                if look.Magnitude > 0.01 then
+                    h:MoveTo(r.Position + look.Unit * 10)
+                end
+            end
+            task.wait(0.15)
+        end
+        C.moverRunning = false
+    end)
 end
 
 function C.flatDir(fromPos, toPos)
@@ -438,7 +472,7 @@ end
 
 function C.angleTo(root, point)
     local want = C.flatDir(root.Position, point)
-    local look = workspace.CurrentCamera.CFrame.LookVector * FLAT
+    local look = (CFG.faceMode and root.CFrame.LookVector or workspace.CurrentCamera.CFrame.LookVector) * FLAT
     if not want or look.Magnitude < 0.01 then
         return 0
     end
@@ -464,6 +498,12 @@ function C.aim(root, point, source, force)
     if not want then
         return
     end
+    if CFG.faceMode then
+        -- Putar BADAN karakter menghadap titik (kamera tidak disentuh)
+        C.lastAim = os.clock()
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + want)
+        return
+    end
     C.lastAim = os.clock()
     table.insert(C.aimLog, os.clock())
     while C.aimLog[1] and os.clock() - C.aimLog[1] > 3 do
@@ -482,7 +522,8 @@ function C.aim(root, point, source, force)
 end
 
 function C.turnIfNeeded(root, point, source)
-    if C.angleTo(root, point) > CFG.TURN_ANGLE then
+    -- Mode FACING: putar badan murah (kamera tidak ikut), jadi koreksi lebih teliti (10 derajat)
+    if C.angleTo(root, point) > (CFG.faceMode and 10 or CFG.TURN_ANGLE) then
         C.aim(root, point, source)
     end
 end
@@ -3281,6 +3322,13 @@ do
             CFG.avoidPlayerMobs and UI.COL.green or UI.COL.gray
     end, function()
         CFG.avoidPlayerMobs = not CFG.avoidPlayerMobs
+    end)
+    UI.toggle(page, function()
+        return CFG.faceMode and "ARAH: FACING KARAKTER (kamera bebas)" or "ARAH: KAMERA + W (cara lama)",
+            CFG.faceMode and UI.COL.purple or UI.COL.gray
+    end, function()
+        C.holdW(false) -- lepas jalan dengan cara lama sebelum ganti
+        CFG.faceMode = not CFG.faceMode
     end)
     UI.section(page, "SERANGAN")
     UI.field(page, "attackGap", "Jeda E (dtk)")
