@@ -143,6 +143,7 @@ local CFG = {
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
     mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
+    hpRestMode = "normal", -- sama, untuk istirahat karena DARAH di bawah batas
 
     -- ===== AUTO FARM (disimpan per akun & ikut profil) =====
     farmRadius = 30,      -- radius cari soil dari karakter (stud)
@@ -153,7 +154,8 @@ local CFG = {
     farmScanEach = true,  -- scan plot ulang di tiap titik TARGET
     farmPlantAfter = false, -- tanam lagi setelah tiap panen
     farmSeed = "Seed_Corn",
-    farmLockCam = false,     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
+    farmLockCam = false,
+    farmJumpAfter = true,    -- tekan spasi 1x tiap selesai panen     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
     farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
     farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
     farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
@@ -244,7 +246,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -1724,7 +1726,7 @@ function REST.need()
     end
     local percent = HP.read()
     if CFG.restHp > 0 and percent and percent < CFG.restHp then
-        return string.format("darah %d%%", math.floor(percent))
+        return string.format("darah %d%%", math.floor(percent)), "hp"
     end
     local mana = MP.read()
     if CFG.restMp > 0 and mana and mana < CFG.restMp then
@@ -1791,7 +1793,7 @@ function REST.runInPlace(reason)
             MARK.group({ mob }, mob)
             if distance > CFG.ATTACK_RANGE and (ST.wHeld or distance > CFG.CHASE_RANGE) then
                 WALK.step(walker, root, mob, position)
-                setStatus(string.format("MP rendah (%s): habisi mob sekitar %s (%.0f stud)", reason, MOB.label(mob), distance))
+                setStatus(string.format("Istirahat dadakan (%s): habisi mob sekitar %s (%.0f stud)", reason, MOB.label(mob), distance))
             else
                 if ST.wHeld then
                     C.holdW(false)
@@ -1806,7 +1808,7 @@ function REST.runInPlace(reason)
                     C.press(CFG.ATTACK_KEY)
                     nextAttack = os.clock() + CFG.attackGap
                 end
-                setStatus(string.format("MP rendah (%s): serang %s dulu, lalu istirahat di sini", reason, MOB.label(mob)))
+                setStatus(string.format("Istirahat dadakan (%s): serang %s dulu, lalu istirahat di sini", reason, MOB.label(mob)))
             end
             task.wait()
         else
@@ -1822,8 +1824,8 @@ function REST.runInPlace(reason)
             if (resting >= CFG.restMin and mpReady and hpReady) or os.clock() - started >= CFG.restMax then
                 break
             end
-            setStatus(string.format("Istirahat dadakan (%s): MP %s%% -> %d%% | darah %d%% | %d/%d dtk",
-                reason, mana and tostring(math.floor(mana)) or "?", CFG.restMpFull, math.floor(percent),
+            setStatus(string.format("Istirahat dadakan (%s): darah %d%% -> %d%% | MP %s%% -> %d%% | %d/%d dtk",
+                reason, math.floor(percent), CFG.restFull, mana and tostring(math.floor(mana)) or "?", CFG.restMpFull,
                 math.floor(os.clock() - started), CFG.restMax))
             if not C.wait(0.3) then
                 break
@@ -1991,7 +1993,8 @@ function HUNT.once()
     -- A. Perlu istirahat? (dicek di antara target: target sebelumnya sudah selesai)
     local restReason, restKind = REST.need()
     if restReason then
-        if restKind == "mp" and CFG.mpRestMode == "dadakan" then
+        if (restKind == "mp" and CFG.mpRestMode == "dadakan")
+            or (restKind == "hp" and CFG.hpRestMode == "dadakan") then
             REST.runInPlace(restReason)
         else
             REST.run(restReason)
@@ -3034,6 +3037,14 @@ do
     end, function()
         CFG.mpRestMode = CFG.mpRestMode == "dadakan" and "normal" or "dadakan"
     end)
+    UI.toggle(page, function()
+        if CFG.hpRestMode == "dadakan" then
+            return "ISTIRAHAT DARAH: DADAKAN (di tempat)", UI.COL.purple
+        end
+        return "ISTIRAHAT DARAH: NORMAL (ke safe area)", UI.COL.blue
+    end, function()
+        CFG.hpRestMode = CFG.hpRestMode == "dadakan" and "normal" or "dadakan"
+    end)
     UI.field(page, "restNearRadius", "Dadakan: habisi mob dalam (stud)")
     UI.field(page, "restEvery", "Juga tiap N dtk (0 = mati)")
     UI.button(page, "ISTIRAHAT SEKARANG (tes)", UI.COL.blue, function()
@@ -3819,6 +3830,9 @@ local function setupFarm()
         local stayUntil = stayTime and (os.clock() + stayTime) or math.huge
         repeat
             local ok, message = FARM.harvest()
+            if ok and CFG.farmJumpAfter then
+                C.press(Enum.KeyCode.Space) -- spasi 1x setelah panen
+            end
             if not ok then
                 message = "Lewati panen: " .. message
             elseif CFG.farmPlantAfter then
@@ -3920,6 +3934,12 @@ local function setupFarm()
         FARM.scan()
     end)
     FARM.plotInfo = UI.info(page, 40)
+    UI.toggle(page, function()
+        return "SPASI SETELAH PANEN: " .. (CFG.farmJumpAfter and "ON" or "OFF"),
+            CFG.farmJumpAfter and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.farmJumpAfter = not CFG.farmJumpAfter
+    end)
     UI.toggle(page, function()
         return "TANAM SETELAH PANEN: " .. (CFG.farmPlantAfter and "ON" or "OFF"),
             CFG.farmPlantAfter and UI.COL.green or UI.COL.gray
