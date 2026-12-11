@@ -64,6 +64,9 @@ local CFG = {
     ARCHER_SKILL_KEY = Enum.KeyCode.Three, -- ARCHER: skill damage (ditahan)
     ARCHER_AFTER_R = 0.6,      -- ARCHER: jeda setelah R sebelum tekan 2 (biar animasi R selesai)
     ARCHER_KEY_HOLD = 0.15,    -- ARCHER: lama tekan tombol 2 / R (detik)
+    ARCHER_NUM_GAP = 1,        -- ARCHER: jeda setiap ganti tombol angka (2 / 5 / 3), detik
+    ARCHER_SKILL5_KEY = Enum.KeyCode.Five, -- ARCHER: skill 5 + E sekali (buff), sebelum tahan skill 3
+    ARCHER_SKILL5 = true,      -- ARCHER: pakai skill 5 di tiap kombo
     ARCHER_UNLOCK = true,      -- ARCHER: tekan R lagi sebelum mundur (lepas lock kamera). false kalau R bukan toggle
     WAYPOINT_REACHED = 3,
     TURN_ANGLE = 40,
@@ -128,6 +131,7 @@ local CFG = {
     archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
     archerRetreatMax = 15, -- ARCHER: maksimal jalan balik ke posisi awal per putaran (detik)
     archerBuffEvery = false, -- ARCHER: true = buff (2 + tahan E) di SETIAP kombo, false = ikut Interval skill 2
+    archerLoopDelay = 25,  -- ARCHER: jeda setelah tahan skill 3 sebelum putaran berikutnya (mulai dari buff)
     archerComboGap = 18,   -- ARCHER: kombo (R > buff > 3) ke mob berikutnya paling cepat sekian detik setelah mob mati
     aggroRadius = 20,  -- mob INCAR (bukan semua mob) sedekat ini dari karakter ikut diserang (stud). 0 = mati
     preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
@@ -252,7 +256,7 @@ local SET = {
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
-        archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, avoidWalk = { min = 0 },
+        archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -2045,21 +2049,33 @@ function HUNT.archerBuff()
     setStatus(string.format("ARCHER buff: 2 > tahan E %s dtk", tostring(CFG.buffHold)))
     HUNT.archerTap(CFG.BUFF_KEY)
     print("[Auto Hunt V2] ARCHER tekan 2, lalu tahan E " .. tostring(CFG.buffHold) .. " dtk")
-    if not C.wait(CFG.SWITCH_GAP) then return false end
+    if not C.wait(CFG.ARCHER_NUM_GAP) then return false end
     VIM:SendKeyEvent(true, CFG.ATTACK_KEY, false, game)
     local held = C.wait(CFG.buffHold)
     VIM:SendKeyEvent(false, CFG.ATTACK_KEY, false, game)
     if not held then return false end
     ST.nextBuff = os.clock() + CFG.buffInterval
-    return C.wait(CFG.SWITCH_GAP)
+    return C.wait(CFG.ARCHER_NUM_GAP)
+end
+
+-- Skill 5: tekan 5 > (jeda) > E sekali (buff). false = di-STOP
+function HUNT.archerSkill5()
+    setStatus("ARCHER skill 5 > E")
+    HUNT.archerTap(CFG.ARCHER_SKILL5_KEY)
+    print("[Auto Hunt V2] ARCHER tekan 5, lalu E sekali")
+    if not C.wait(CFG.ARCHER_NUM_GAP) then return false end
+    C.press(CFG.ATTACK_KEY)
+    return C.wait(CFG.ARCHER_NUM_GAP)
 end
 
 -- ALUR ARCHER (per putaran):
 --   1. Buff 2 + tahan E (kalau jatahnya tiba / mode TIAP KOMBO) - SEBELUM jalan ke mob
 --   2. Jalan ke mob sampai jarak tembak (memutari mob lain)
 --   3. (jeda kombo setelah mob sebelumnya mati) > kamera ke mob SEKALI > R (lock target)
---   4. Tahan skill 3 (kamera TIDAK diputar script, sudah dikunci R)
---   5. Mob belum mati: R lagi (lepas lock kamera) > mundur ke posisi awal > ulang dari 1
+--   4. Skill 5 > E sekali (buff) > tahan skill 3 (kamera TIDAK diputar script, sudah dikunci R)
+--      Setiap ganti tombol angka (2 / 5 / 3) ada jeda ARCHER_NUM_GAP (1 detik)
+--   5. Mob belum mati: R lagi (lepas lock kamera) > mundur ke posisi awal
+--   6. Tunggu archerLoopDelay (25 dtk) sejak selesai tahan skill 3, lalu ulang dari 1
 function HUNT.archerFight(mob)
     MARK.group({ mob }, mob)
     local walker = WALK.new()
@@ -2087,6 +2103,16 @@ function HUNT.archerFight(mob)
         local position = MOB.pos(mob)
         if not root or not position then
             break
+        end
+
+        -- 0. Jeda putaran: setelah tahan skill 3 / mob mati, tunggu dulu sebelum mulai lagi dari buff
+        if not buffChecked and os.clock() < ST.archerReadyAt then
+            C.holdW(false)
+            setStatus(string.format("ARCHER jeda putaran: %.0f dtk lagi | %s %.0f stud", ST.archerReadyAt - os.clock(),
+                MOB.label(mob), AREA.flatDist(position, root.Position)))
+            deadline += 0.5 -- jeda tidak dihitung ke batas waktu mob
+            if not C.wait(0.5) then break end
+            continue
         end
 
         -- 1. Buff dulu, sebelum jalan ke mob
@@ -2127,7 +2153,12 @@ function HUNT.archerFight(mob)
             HUNT.archerTap(CFG.ARCHER_LOCK_KEY)
             print("[Auto Hunt V2] ARCHER tekan R (lock) ke " .. MOB.label(mob))
             if not C.wait(CFG.ARCHER_AFTER_R) then break end
-            -- 4. Tahan skill 3 (kamera tidak diputar script)
+            -- 4a. Skill 5 + E sekali (buff)
+            if CFG.ARCHER_SKILL5 and not HUNT.archerSkill5() then
+                break
+            end
+            -- 4b. Tahan skill 3 (kamera tidak diputar script)
+            print("[Auto Hunt V2] ARCHER tahan 3 selama " .. tostring(CFG.archerSkillHold) .. " dtk")
             VIM:SendKeyEvent(true, CFG.ARCHER_SKILL_KEY, false, game)
             local holdUntil = os.clock() + CFG.archerSkillHold
             local stopped = false
@@ -2146,6 +2177,9 @@ function HUNT.archerFight(mob)
             if stopped then
                 break
             end
+            -- Jeda sebelum putaran berikutnya (dihitung dari selesai tahan skill 3)
+            ST.archerReadyAt = math.max(ST.archerReadyAt, os.clock() + CFG.archerLoopDelay)
+            print(string.format("[Auto Hunt V2] ARCHER selesai skill 3, putaran berikutnya %d dtk lagi", CFG.archerLoopDelay))
             -- 5. Belum mati: lepas lock (R lagi) > mundur ke posisi awal > ulang (buff dicek lagi)
             if not C.wait(0.3) then break end
             if MOB.alive(mob) then
@@ -2165,9 +2199,9 @@ function HUNT.archerFight(mob)
     MARK.group(nil)
     if not MOB.alive(mob) then
         ST.kills += 1
-        ST.archerReadyAt = os.clock() + CFG.archerComboGap
-        print(string.format("[Auto Hunt V2] ARCHER %s mati (%d putaran), kombo berikutnya %d dtk lagi",
-            MOB.label(mob), rounds, CFG.archerComboGap))
+        ST.archerReadyAt = math.max(ST.archerReadyAt, os.clock() + CFG.archerComboGap)
+        print(string.format("[Auto Hunt V2] ARCHER %s mati (%d putaran), putaran berikutnya %.0f dtk lagi",
+            MOB.label(mob), rounds, math.max(0, ST.archerReadyAt - os.clock())))
         if not ST.forceRest then
             DROP.collect()
         end
@@ -3185,13 +3219,14 @@ do
     UI.field(page, "archerTimeout", "Batas waktu per mob (dtk)")
     UI.field(page, "archerRetreatMax", "Maksimal jalan balik (dtk)")
     UI.field(page, "archerComboGap", "Jeda kombo stlh mob mati (dtk)")
+    UI.field(page, "archerLoopDelay", "Jeda stlh tahan 3 (dtk)")
     UI.toggle(page, function()
         return "ARCHER BUFF: " .. (CFG.archerBuffEvery and "TIAP KOMBO" or "IKUT INTERVAL SKILL 2"),
             CFG.archerBuffEvery and UI.COL.orange or UI.COL.gray
     end, function()
         CFG.archerBuffEvery = not CFG.archerBuffEvery
     end)
-    UI.note(page, "ARCHER: buff 2 + tahan E > jalan ke mob incar terdekat (jarak tembak) > R > tahan 3 > "
+    UI.note(page, "ARCHER: buff 2 + tahan E > jalan ke mob incar terdekat (jarak tembak) > R > 5 + E > tahan 3 > "
         .. "belum mati = R lagi (lepas lock) + mundur ke posisi awal, ulang.", 44)
     UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
 end
