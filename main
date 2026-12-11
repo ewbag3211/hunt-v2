@@ -155,7 +155,9 @@ local CFG = {
     farmPlantAfter = false, -- tanam lagi setelah tiap panen
     farmSeed = "Seed_Corn",
     farmLockCam = false,
-    farmJumpAfter = true,    -- tekan spasi 1x tiap selesai panen     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
+    farmJumpAfter = true,    -- tekan spasi 1x tiap selesai panen
+    farmToolSlot = 14,       -- quick slot alat gather tanaman, dipakai sebelum panen (0 = mati)
+    farmLiveSlot = 16,       -- quick slot alat ternak, dipakai sebelum collect ternak (0 = mati)     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
     farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
     farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
     farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
@@ -242,6 +244,7 @@ local SET = {
         restMp = { min = 0, max = 99 }, restMpFull = { min = 1, max = 100 }, restNearRadius = { min = 5 },
         farmRadius = { min = 1 }, farmDelay = { min = 1 }, farmStay = { min = 1 }, farmPlantGap = { min = 0.1 },
         farmCollectEvery = { min = 3 }, farmCollectGap = { min = 0.1 },
+        farmToolSlot = { min = 0, max = 99 }, farmLiveSlot = { min = 0, max = 99 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
@@ -3662,7 +3665,40 @@ local function setupFarm()
         return true
     end
 
+    -- Pakai alat lewat quick slot: Remotes.Inventory.RequestUseQuickSlot { slotIndex = N }.
+    -- Quick slot bisa toggle (dipakai lagi = dilepas), jadi hanya dikirim kalau perlu:
+    --   * slot berbeda dari yang terakhir dipakai script, atau
+    --   * game memakai Tool dan tangan sedang kosong (misal habis respawn / ganti senjata)
+    FARM.quickSlot = nil
+    function FARM.useSlot(slot)
+        slot = math.floor(tonumber(slot) or 0)
+        if slot <= 0 then
+            return
+        end
+        local character = player.Character
+        local holding = character and character:FindFirstChildOfClass("Tool") ~= nil
+        local backpack = player:FindFirstChildOfClass("Backpack")
+        local usesTools = holding or (backpack and backpack:FindFirstChildOfClass("Tool") ~= nil)
+        if FARM.quickSlot == slot and (holding or not usesTools) then
+            return -- alat ini sudah dipegang
+        end
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local inventory = remotes and remotes:FindFirstChild("Inventory")
+        local useRemote = inventory and inventory:FindFirstChild("RequestUseQuickSlot")
+        if not useRemote then
+            print("[Auto Farm] Remote Inventory.RequestUseQuickSlot tidak ditemukan")
+            return
+        end
+        pcall(function()
+            useRemote:FireServer({ slotIndex = slot })
+        end)
+        FARM.quickSlot = slot
+        print("[Auto Farm] pakai quick slot " .. slot)
+        task.wait(0.4) -- beri waktu alat terpasang
+    end
+
     function FARM.harvest()
+        FARM.useSlot(CFG.farmToolSlot) -- alat gather tanaman dulu
         if not plot or not plot.Parent then
             return false, "Plot hilang, SCAN PLOT lagi"
         end
@@ -3930,6 +3966,7 @@ local function setupFarm()
     UI.note(page, "Berdiri di plot-mu > SCAN PLOT > START. Tombol 8 = start/stop AUTO FARM.", 30)
     UI.field(page, "farmRadius", "Radius scan soil (stud)")
     UI.field(page, "farmDelay", "Jeda panen (dtk)")
+    UI.field(page, "farmToolSlot", "Quick slot alat panen (0=mati)")
     UI.button(page, "SCAN PLOT", UI.COL.blue, function()
         FARM.scan()
     end)
@@ -4157,6 +4194,7 @@ local function setupFarm()
             return
         end
         collecting = true
+        FARM.useSlot(CFG.farmLiveSlot) -- alat ternak dulu
         local sent = 0
         for index, animal in ipairs(animals) do
             if not ST.alive then
@@ -4185,7 +4223,13 @@ local function setupFarm()
         while ST.alive do
             if CFG.farmAutoCollect and os.clock() >= nextCollect then
                 nextCollect = os.clock() + CFG.farmCollectEvery
-                pcall(FARM.collectAll)
+                if ST.active and ST.app == "hunt" and CFG.farmLiveSlot > 0 then
+                    -- Ganti ke alat ternak saat berburu = senjata terlepas: tunda dulu
+                    FARM.collectStatus = "Auto collect ditunda: AUTO HUNT sedang jalan (alat ternak akan melepas senjata)"
+                    nextCollect = os.clock() + 10
+                else
+                    pcall(FARM.collectAll)
+                end
             end
             task.wait(1)
         end
@@ -4217,6 +4261,7 @@ local function setupFarm()
     end)
     UI.field(page, "farmCollectEvery", "Collect tiap (dtk)")
     UI.field(page, "farmCollectGap", "Jeda antar hewan (dtk)")
+    UI.field(page, "farmLiveSlot", "Quick slot alat ternak (0=mati)")
     FARM.collectInfo = UI.info(page, 40)
     FARM.animalList = UI.list(page)
 
@@ -4407,6 +4452,7 @@ end
 
 -- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > jalan balik
 UI.connect(player.CharacterAdded, function()
+    FARM.quickSlot = nil -- karakter baru: alat harus dipasang ulang
     if ST.active and ST.app == "hunt" then
         ST.respawned = true
         C.holdW(false)
@@ -4452,6 +4498,7 @@ function HUNT.stop(reason)
 end
 
 function FARM.start()
+    FARM.quickSlot = nil -- pastikan alat dipasang ulang
     ST.app = "farm"
     ST.active = true
     ST.state = "farm"
