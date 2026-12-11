@@ -109,6 +109,9 @@ local CFG = {
     CAM_TURN_SPEED = 240,      -- kecepatan putar kamera maksimal (derajat / detik), seperti putar mouse
     CAM_LOOKAHEAD = 8,         -- kamera mengarah ke titik sejauh ini di depan sepanjang jalur (stud)
     CAM_STOP_ANGLE = 100,      -- arah meleset lebih dari ini = berhenti jalan dulu sambil berputar
+    CAM_DEADZONE = 6,          -- kamera diam sampai arah meleset lebih dari ini (derajat), anti goyang
+    CAM_SMOOTH = 4,
+    CAM_IN_FIGHT = false,      -- false = kamera TIDAK disentuh saat dekat / menyerang mob (hanya saat jalan)            -- seberapa cepat arah tujuan diikuti (lebih kecil = lebih halus / lambat)
 
     -- Jalan memutari mob "Hindari"
     AVOID_LOOKAHEAD = 35,      -- jalur sejauh ini ke depan yang dicek (stud)
@@ -485,12 +488,19 @@ function C.aim(root, point, source, force)
     camera.CFrame = CFrame.lookAt(eye, focus)
 end
 
--- Putar kamera HALUS ke arah titik: paling cepat CAM_TURN_SPEED derajat/detik (dipanggil tiap frame).
--- Hasil: sisa sudut (derajat) antara arah kamera dan arah titik
-C.lastSteer = 0
+-- Putar kamera HALUS ke arah titik (dipanggil tiap frame saat jalan).
+-- Anti kepala goyang:
+--   * arah tujuan diperhalus (geseran kecil jalur tidak langsung diikuti)
+--   * kamera diam sampai meleset > CAM_DEADZONE, lalu berputar sampai lurus (< 1.5 derajat)
+--   * HANYA putaran kiri-kanan di sekitar fokus kamera: tinggi & jarak kamera tidak disentuh
+-- Hasil: sisa sudut (derajat) antara arah kamera dan arah tujuan
+C.lastSteer, C.steerDir, C.steering = 0, nil, false
 function C.steer(root, point)
     local now = os.clock()
     local dt = math.clamp(now - C.lastSteer, 0, 0.1)
+    if now - C.lastSteer > 0.5 then
+        C.steerDir = nil -- jeda lama (berhenti jalan): mulai baru
+    end
     C.lastSteer = now
     local want = C.flatDir(root.Position, point)
     local camera = workspace.CurrentCamera
@@ -499,20 +509,37 @@ function C.steer(root, point)
         return 0
     end
     look = look.Unit
-    local current = math.atan2(look.X, look.Z)
-    local target = math.atan2(want.X, want.Z)
-    local diff = (target - current + math.pi) % (2 * math.pi) - math.pi
-    if math.abs(diff) < math.rad(1.5) then
-        return math.deg(math.abs(diff))
+    -- Arah tujuan diperhalus
+    if C.steerDir then
+        local mixed = C.steerDir:Lerp(want, math.clamp(dt * CFG.CAM_SMOOTH, 0, 1))
+        C.steerDir = mixed.Magnitude > 0.01 and mixed.Unit or want
+    else
+        C.steerDir = want
     end
-    local maxStep = math.rad(CFG.CAM_TURN_SPEED) * dt
-    local angle = current + math.clamp(diff, -maxStep, maxStep)
-    local direction = Vector3.new(math.sin(angle), 0, math.cos(angle))
-    local distance = math.clamp((camera.CFrame.Position - camera.Focus.Position).Magnitude, 8, 30)
-    local focus = root.Position + Vector3.new(0, 2, 0)
-    local eye = focus - direction * distance + Vector3.new(0, distance * 0.35, 0)
+    local current = math.atan2(look.X, look.Z)
+    local target = math.atan2(C.steerDir.X, C.steerDir.Z)
+    local diff = (target - current + math.pi) % (2 * math.pi) - math.pi
+    local off = math.deg(math.abs(diff))
+    -- Zona diam: mulai berputar kalau > DEADZONE, berhenti kalau sudah < 1.5
+    if C.steering then
+        if off < 1.5 then
+            C.steering = false
+        end
+    elseif off > CFG.CAM_DEADZONE then
+        C.steering = true
+    end
+    if not C.steering then
+        -- Arah sebenarnya ke titik (bukan yang diperhalus) untuk keputusan berhenti jalan
+        local realDiff = (math.atan2(want.X, want.Z) - current + math.pi) % (2 * math.pi) - math.pi
+        return math.deg(math.abs(realDiff))
+    end
+    local step = math.clamp(diff, -math.rad(CFG.CAM_TURN_SPEED) * dt, math.rad(CFG.CAM_TURN_SPEED) * dt)
+    local focus = camera.Focus.Position
+    local offset = camera.CFrame.Position - focus
+    local eye = focus + CFrame.Angles(0, step, 0) * offset -- putar kiri-kanan saja
     camera.CFrame = CFrame.lookAt(eye, focus)
-    return math.deg(math.abs(diff))
+    local realDiff = (math.atan2(want.X, want.Z) - current + math.pi) % (2 * math.pi) - math.pi
+    return math.deg(math.abs(realDiff))
 end
 
 function C.turnIfNeeded(root, point, source)
@@ -1947,7 +1974,9 @@ function REST.runInPlace(reason)
                     C.holdW(false)
                 end
                 walker.waypoints = nil
-                C.turnIfNeeded(root, position, "dadakan hadap mob")
+                if CFG.CAM_IN_FIGHT then
+                    C.turnIfNeeded(root, position, "dadakan hadap mob")
+                end
                 if ST.selectedDamageWarrior ~= warrior then
                     C.press(damageKey)
                     ST.selectedDamageWarrior = warrior
@@ -2672,10 +2701,12 @@ function HUNT.once()
         if targetDistance <= attackRange or (not ST.wHeld and targetDistance <= stayRange) then
             if ST.wHeld then
                 C.holdW(false)
-                C.aim(root, targetPosition, "berhenti serang")
+                if CFG.CAM_IN_FIGHT then
+                    C.aim(root, targetPosition, "berhenti serang")
+                end
             end
             walker.waypoints = nil
-            if os.clock() >= (walker.nextFace or 0) then
+            if CFG.CAM_IN_FIGHT and os.clock() >= (walker.nextFace or 0) then
                 walker.nextFace = os.clock() + 0.5
                 local facePosition = MOB.pos(target)
                 if facePosition then
