@@ -131,6 +131,10 @@ local CFG = {
     archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
     archerRetreatMax = 15, -- ARCHER: maksimal jalan balik ke posisi awal per putaran (detik)
     archerBuffEvery = false, -- ARCHER: true = buff (2 + tahan E) di SETIAP kombo, false = ikut Interval skill 2
+    archerRemote = true,   -- ARCHER: pakai remote Combat.RequestSkill (false = pakai tombol 2/E/R/5/3)
+    archerLvKeenEye = 12,  -- ARCHER: level Skill_Keen_Eye (skill 2, buff)
+    archerLvCamo = 1,      -- ARCHER: level Skill_Camouflage (skill 5)
+    archerLvAim = 6,       -- ARCHER: level Skill_Aim (skill 3, ke posisi mob)
     archerLoopDelay = 25,  -- ARCHER: jeda setelah tahan skill 3 sebelum putaran berikutnya (mulai dari buff)
     archerComboGap = 18,   -- ARCHER: kombo (R > buff > 3) ke mob berikutnya paling cepat sekian detik setelah mob mati
     aggroRadius = 20,  -- mob INCAR (bukan semua mob) sedekat ini dari karakter ikut diserang (stud). 0 = mati
@@ -256,7 +260,8 @@ local SET = {
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
-        archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 }, avoidWalk = { min = 0 },
+        archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
+        archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -268,7 +273,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -2043,8 +2048,37 @@ function HUNT.archerTap(keyCode)
     VIM:SendKeyEvent(false, keyCode, false, game)
 end
 
--- Buff archer: tekan 2 > tahan E. false = di-STOP
+-- Skill archer lewat remote bawaan game: Remotes.Combat.RequestSkill { skillId, level, [targetPosition] }
+function HUNT.archerSkill(skillId, level, targetPosition)
+    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    local combat = remotes and remotes:FindFirstChild("Combat")
+    local remote = combat and combat:FindFirstChild("RequestSkill")
+    if not remote then
+        print("[Auto Hunt V2] Remote Combat.RequestSkill tidak ditemukan")
+        return false
+    end
+    local data = { skillId = skillId, level = math.floor(level) }
+    if targetPosition then
+        data.targetPosition = targetPosition
+    end
+    local ok, err = pcall(function()
+        remote:FireServer(data)
+    end)
+    print(string.format("[Auto Hunt V2] ARCHER remote %s (lv %d)%s%s", skillId, data.level,
+        targetPosition and string.format(" ke (%.0f, %.0f, %.0f)", targetPosition.X, targetPosition.Y, targetPosition.Z) or "",
+        ok and "" or (" GAGAL: " .. tostring(err))))
+    return ok
+end
+
+-- Buff archer: tekan 2 > tahan E (mode tombol) / Skill_Keen_Eye (mode remote). false = di-STOP
 function HUNT.archerBuff()
+    if CFG.archerRemote then
+        C.holdW(false)
+        setStatus("ARCHER buff: Skill_Keen_Eye")
+        HUNT.archerSkill("Skill_Keen_Eye", CFG.archerLvKeenEye)
+        ST.nextBuff = os.clock() + CFG.buffInterval
+        return C.wait(CFG.ARCHER_NUM_GAP)
+    end
     C.holdW(false)
     setStatus(string.format("ARCHER buff: 2 > tahan E %s dtk", tostring(CFG.buffHold)))
     HUNT.archerTap(CFG.BUFF_KEY)
@@ -2060,6 +2094,11 @@ end
 
 -- Skill 5: tekan 5 > (jeda) > E sekali (buff). false = di-STOP
 function HUNT.archerSkill5()
+    if CFG.archerRemote then
+        setStatus("ARCHER skill 5: Skill_Camouflage")
+        HUNT.archerSkill("Skill_Camouflage", CFG.archerLvCamo)
+        return C.wait(CFG.ARCHER_NUM_GAP)
+    end
     setStatus("ARCHER skill 5 > E")
     HUNT.archerTap(CFG.ARCHER_SKILL5_KEY)
     print("[Auto Hunt V2] ARCHER tekan 5, lalu E sekali")
@@ -2147,19 +2186,30 @@ function HUNT.archerFight(mob)
                 continue
             end
             rounds += 1
-            -- 3. Kamera ke mob SEKALI, lalu R (lock target)
-            HUNT.archerAim(root, mob)
-            if not C.wait(0.15) then break end
-            HUNT.archerTap(CFG.ARCHER_LOCK_KEY)
-            print("[Auto Hunt V2] ARCHER tekan R (lock) ke " .. MOB.label(mob))
-            if not C.wait(CFG.ARCHER_AFTER_R) then break end
+            -- 3. Mode tombol: kamera ke mob SEKALI, lalu R (lock target). Mode remote: tidak perlu
+            if not CFG.archerRemote then
+                HUNT.archerAim(root, mob)
+                if not C.wait(0.15) then break end
+                HUNT.archerTap(CFG.ARCHER_LOCK_KEY)
+                print("[Auto Hunt V2] ARCHER tekan R (lock) ke " .. MOB.label(mob))
+                if not C.wait(CFG.ARCHER_AFTER_R) then break end
+            end
             -- 4a. Skill 5 + E sekali (buff)
             if CFG.ARCHER_SKILL5 and not HUNT.archerSkill5() then
                 break
             end
-            -- 4b. Tahan skill 3 (kamera tidak diputar script)
-            print("[Auto Hunt V2] ARCHER tahan 3 selama " .. tostring(CFG.archerSkillHold) .. " dtk")
-            VIM:SendKeyEvent(true, CFG.ARCHER_SKILL_KEY, false, game)
+            -- 4b. Skill 3: mode remote = Skill_Aim ke posisi mob SEKARANG, lalu tunggu durasi skill.
+            --     Mode tombol = tahan 3 (kamera tidak diputar script)
+            if CFG.archerRemote then
+                local aimPosition = MOB.pos(mob)
+                if not aimPosition then
+                    break
+                end
+                HUNT.archerSkill("Skill_Aim", CFG.archerLvAim, aimPosition)
+            else
+                print("[Auto Hunt V2] ARCHER tahan 3 selama " .. tostring(CFG.archerSkillHold) .. " dtk")
+                VIM:SendKeyEvent(true, CFG.ARCHER_SKILL_KEY, false, game)
+            end
             local holdUntil = os.clock() + CFG.archerSkillHold
             local stopped = false
             while os.clock() < holdUntil do
@@ -2170,10 +2220,13 @@ function HUNT.archerFight(mob)
                 if not MOB.alive(mob) then
                     break
                 end
-                setStatus(string.format("ARCHER tahan skill 3: %.1f dtk | putaran %d", holdUntil - os.clock(), rounds))
+                setStatus(string.format("ARCHER skill 3 (%s): %.1f dtk | putaran %d", CFG.archerRemote and "Skill_Aim" or "tahan 3",
+                    holdUntil - os.clock(), rounds))
                 task.wait(0.2)
             end
-            VIM:SendKeyEvent(false, CFG.ARCHER_SKILL_KEY, false, game)
+            if not CFG.archerRemote then
+                VIM:SendKeyEvent(false, CFG.ARCHER_SKILL_KEY, false, game)
+            end
             if stopped then
                 break
             end
@@ -2183,7 +2236,7 @@ function HUNT.archerFight(mob)
             -- 5. Belum mati: lepas lock (R lagi) > mundur ke posisi awal > ulang (buff dicek lagi)
             if not C.wait(0.3) then break end
             if MOB.alive(mob) then
-                if CFG.ARCHER_UNLOCK then
+                if CFG.ARCHER_UNLOCK and not CFG.archerRemote then
                     HUNT.archerTap(CFG.ARCHER_LOCK_KEY)
                     print("[Auto Hunt V2] ARCHER tekan R lagi (lepas lock kamera) sebelum mundur")
                     if not C.wait(0.3) then break end
@@ -3214,8 +3267,17 @@ do
     UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
     UI.field(page, "aggroRadius", "Ikut serang Incar dalam (stud)")
     UI.section(page, "ARCHER")
+    UI.toggle(page, function()
+        return "ARCHER SKILL: " .. (CFG.archerRemote and "REMOTE (RequestSkill)" or "TOMBOL (2/E/R/5/3)"),
+            CFG.archerRemote and UI.COL.purple or UI.COL.gray
+    end, function()
+        CFG.archerRemote = not CFG.archerRemote
+    end)
+    UI.field(page, "archerLvKeenEye", "Level Keen Eye (skill 2)")
+    UI.field(page, "archerLvCamo", "Level Camouflage (skill 5)")
+    UI.field(page, "archerLvAim", "Level Aim (skill 3)")
     UI.field(page, "archerRange", "Jarak tembak (stud)")
-    UI.field(page, "archerSkillHold", "Tahan skill 3 (dtk)")
+    UI.field(page, "archerSkillHold", "Durasi skill 3 (dtk)")
     UI.field(page, "archerTimeout", "Batas waktu per mob (dtk)")
     UI.field(page, "archerRetreatMax", "Maksimal jalan balik (dtk)")
     UI.field(page, "archerComboGap", "Jeda kombo stlh mob mati (dtk)")
