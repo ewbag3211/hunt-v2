@@ -131,7 +131,7 @@ local CFG = {
     archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
     archerRetreatMax = 15, -- ARCHER: maksimal jalan balik ke posisi awal per putaran (detik)
     archerBuffEvery = false, -- ARCHER: true = buff (2 + tahan E) di SETIAP kombo, false = ikut Interval skill 2
-    faceMode = true,       -- ARAH: true = putar badan karakter + jalan MoveTo (kamera tidak disentuh)
+    faceMode = true,       -- ARAH: true = jalan Humanoid:Move ke arah tujuan (seperti WASD), kamera tidak disentuh
                            --       false = putar kamera + tahan W (cara lama)
     houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
     houndLvWhirlwind = 18, -- HOUND: level Skill_Whirlwind
@@ -424,9 +424,12 @@ end
 
 -- "Jalan maju":
 --   mode KAMERA : tahan tombol W (maju ke arah kamera)
---   mode FACING : Humanoid:MoveTo ke titik 10 stud di depan badan karakter, diperbarui tiap 0,15 dtk
---                 (maju ke arah badan menghadap; kamera tidak disentuh)
-C.moverRunning = false
+--   mode FACING : Humanoid:Move(arah) tiap frame = cara yang sama dengan jalan pakai WASD
+--                 (animasi & kecepatan normal), tapi arahnya C.faceDir, bukan arah kamera.
+--                 Dipasang setelah script kontrol Roblox (RenderPriority.Character + 1) supaya
+--                 tidak ditimpa. Badan berbelok halus sendiri mengikuti arah jalan.
+C.faceDir = nil
+C.moveBound = false
 function C.holdW(down)
     if down == ST.wHeld then
         return
@@ -436,43 +439,44 @@ function C.holdW(down)
         VIM:SendKeyEvent(down, Enum.KeyCode.W, false, game)
         return
     end
-    local _, root, humanoid = C.get()
-    if not down then
-        if humanoid and root then
-            humanoid:MoveTo(root.Position) -- berhenti di tempat
+    local RunService = game:GetService("RunService")
+    if down then
+        if not C.faceDir then
+            local _, root = C.get()
+            local look = root and root.CFrame.LookVector * FLAT
+            C.faceDir = look and look.Magnitude > 0.01 and look.Unit or Vector3.new(0, 0, -1)
         end
-        return
-    end
-    if C.moverRunning then
-        return
-    end
-    C.moverRunning = true
-    task.spawn(function()
-        while ST.wHeld and ST.alive and CFG.faceMode do
-            local _, r, h = C.get()
-            if r and h then
-                local look = r.CFrame.LookVector * FLAT
-                if look.Magnitude > 0.01 then
-                    h:MoveTo(r.Position + look.Unit * 10)
+        if not C.moveBound then
+            C.moveBound = true
+            RunService:BindToRenderStep("AutoHuntV2Move", Enum.RenderPriority.Character.Value + 1, function()
+                local _, _, humanoid = C.get()
+                if humanoid and ST.wHeld and C.faceDir then
+                    humanoid:Move(C.faceDir, false)
                 end
-            end
-            task.wait(0.15)
+            end)
         end
-        C.moverRunning = false
-    end)
-end
-
-function C.flatDir(fromPos, toPos)
-    local flat = (toPos - fromPos) * FLAT
-    if flat.Magnitude < 0.5 then
-        return nil
+    else
+        if C.moveBound then
+            C.moveBound = false
+            pcall(function()
+                RunService:UnbindFromRenderStep("AutoHuntV2Move")
+            end)
+        end
+        local _, _, humanoid = C.get()
+        if humanoid then
+            humanoid:Move(Vector3.zero, false) -- berhenti
+        end
     end
-    return flat.Unit
 end
-
 function C.angleTo(root, point)
     local want = C.flatDir(root.Position, point)
-    local look = (CFG.faceMode and root.CFrame.LookVector or workspace.CurrentCamera.CFrame.LookVector) * FLAT
+    local look
+    if CFG.faceMode then
+        -- Sedang jalan: arah yang dituju (badan menyusul halus). Diam: arah badan sekarang
+        look = (ST.wHeld and C.faceDir) or (root.CFrame.LookVector * FLAT)
+    else
+        look = workspace.CurrentCamera.CFrame.LookVector * FLAT
+    end
     if not want or look.Magnitude < 0.01 then
         return 0
     end
@@ -499,9 +503,13 @@ function C.aim(root, point, source, force)
         return
     end
     if CFG.faceMode then
-        -- Putar BADAN karakter menghadap titik (kamera tidak disentuh)
+        -- Kamera tidak disentuh. Sedang jalan: ganti arah jalan (badan berbelok sendiri).
+        -- Diam (misal menghadap mob saat menyerang): putar badan langsung.
         C.lastAim = os.clock()
-        root.CFrame = CFrame.lookAt(root.Position, root.Position + want)
+        C.faceDir = want
+        if not ST.wHeld then
+            root.CFrame = CFrame.lookAt(root.Position, root.Position + want)
+        end
         return
     end
     C.lastAim = os.clock()
@@ -3324,7 +3332,7 @@ do
         CFG.avoidPlayerMobs = not CFG.avoidPlayerMobs
     end)
     UI.toggle(page, function()
-        return CFG.faceMode and "ARAH: FACING KARAKTER (kamera bebas)" or "ARAH: KAMERA + W (cara lama)",
+        return CFG.faceMode and "ARAH: FACING KARAKTER (jalan normal, kamera bebas)" or "ARAH: KAMERA + W (cara lama)",
             CFG.faceMode and UI.COL.purple or UI.COL.gray
     end, function()
         C.holdW(false) -- lepas jalan dengan cara lama sebelum ganti
