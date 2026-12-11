@@ -131,6 +131,8 @@ local CFG = {
     archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
     archerRetreatMax = 15, -- ARCHER: maksimal jalan balik ke posisi awal per putaran (detik)
     archerBuffEvery = false, -- ARCHER: true = buff (2 + tahan E) di SETIAP kombo, false = ikut Interval skill 2
+    houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
+    houndLvWhirlwind = 18, -- HOUND: level Skill_Whirlwind
     archerRemote = true,   -- ARCHER: pakai remote Combat.RequestSkill (false = pakai tombol 2/E/R/5/3)
     archerLvKeenEye = 12,  -- ARCHER: level Skill_Keen_Eye (skill 2, buff)
     archerLvCamo = 1,      -- ARCHER: level Skill_Camouflage (skill 5)
@@ -261,7 +263,7 @@ local SET = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
-        archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        houndLvWhirlwind = { min = 1, max = 999 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -273,7 +275,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -377,6 +379,45 @@ function C.press(keyCode)
     VIM:SendKeyEvent(true, keyCode, false, game)
     task.wait(CFG.HOLD_TIME)
     VIM:SendKeyEvent(false, keyCode, false, game)
+end
+
+-- Skill lewat remote bawaan game: Remotes.Combat.RequestSkill { skillId, level, [targetPosition] }
+-- quiet = tidak dicetak ke F9 (kecuali gagal), untuk serangan yang diulang terus
+C.remoteWarned = {}
+function C.skillRemote(skillId, level, targetPosition, quiet)
+    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    local combat = remotes and remotes:FindFirstChild("Combat")
+    local remote = combat and combat:FindFirstChild("RequestSkill")
+    if not remote then
+        if not C.remoteWarned.missing then
+            C.remoteWarned.missing = true
+            print("[Auto Hunt V2] Remote Combat.RequestSkill tidak ditemukan")
+        end
+        return false
+    end
+    local data = { skillId = skillId, level = math.floor(level) }
+    if targetPosition then
+        data.targetPosition = targetPosition
+    end
+    local ok, err = pcall(function()
+        remote:FireServer(data)
+    end)
+    if not ok or not quiet or not C.remoteWarned[skillId] then
+        C.remoteWarned[skillId] = true
+        print(string.format("[Auto Hunt V2] remote %s (lv %d)%s%s", skillId, data.level,
+            targetPosition and string.format(" ke (%.0f, %.0f, %.0f)", targetPosition.X, targetPosition.Y, targetPosition.Z) or "",
+            ok and "" or (" GAGAL: " .. tostring(err))))
+    end
+    return ok
+end
+
+-- 1 serangan damage: HOUND + remote = Skill_Whirlwind, selain itu tekan E (skill damage sudah dipilih)
+function C.attackHit(warrior)
+    if not warrior and not CFG.archerMode and CFG.houndRemote then
+        C.skillRemote("Skill_Whirlwind", CFG.houndLvWhirlwind, nil, true)
+    else
+        C.press(CFG.ATTACK_KEY)
+    end
 end
 
 function C.holdW(down)
@@ -1838,7 +1879,7 @@ function REST.runInPlace(reason)
                     ST.selectedDamageWarrior = warrior
                 end
                 if os.clock() >= nextAttack then
-                    C.press(CFG.ATTACK_KEY)
+                    C.attackHit(warrior)
                     nextAttack = os.clock() + CFG.attackGap
                 end
                 setStatus(string.format("Istirahat dadakan (%s): serang %s dulu, lalu istirahat di sini", reason, MOB.label(mob)))
@@ -2050,24 +2091,7 @@ end
 
 -- Skill archer lewat remote bawaan game: Remotes.Combat.RequestSkill { skillId, level, [targetPosition] }
 function HUNT.archerSkill(skillId, level, targetPosition)
-    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-    local combat = remotes and remotes:FindFirstChild("Combat")
-    local remote = combat and combat:FindFirstChild("RequestSkill")
-    if not remote then
-        print("[Auto Hunt V2] Remote Combat.RequestSkill tidak ditemukan")
-        return false
-    end
-    local data = { skillId = skillId, level = math.floor(level) }
-    if targetPosition then
-        data.targetPosition = targetPosition
-    end
-    local ok, err = pcall(function()
-        remote:FireServer(data)
-    end)
-    print(string.format("[Auto Hunt V2] ARCHER remote %s (lv %d)%s%s", skillId, data.level,
-        targetPosition and string.format(" ke (%.0f, %.0f, %.0f)", targetPosition.X, targetPosition.Y, targetPosition.Z) or "",
-        ok and "" or (" GAGAL: " .. tostring(err))))
-    return ok
+    return C.skillRemote(skillId, level, targetPosition)
 end
 
 -- Buff archer: tekan 2 > tahan E (mode tombol) / Skill_Keen_Eye (mode remote). false = di-STOP
@@ -2596,7 +2620,7 @@ function HUNT.once()
                     if not C.wait(CFG.SWITCH_GAP) then break end
                 end
                 if os.clock() >= nextAttack then
-                    C.press(CFG.ATTACK_KEY)
+                    C.attackHit(warrior)
                     nextAttack = os.clock() + CFG.attackGap
                 end
             end
@@ -3266,6 +3290,14 @@ do
     UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
     UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
     UI.field(page, "aggroRadius", "Ikut serang Incar dalam (stud)")
+    UI.section(page, "HOUND")
+    UI.toggle(page, function()
+        return "HOUND SERANG: " .. (CFG.houndRemote and "REMOTE (Skill_Whirlwind)" or "TOMBOL (3 + E)"),
+            CFG.houndRemote and UI.COL.purple or UI.COL.gray
+    end, function()
+        CFG.houndRemote = not CFG.houndRemote
+    end)
+    UI.field(page, "houndLvWhirlwind", "Level Whirlwind (skill 3)")
     UI.section(page, "ARCHER")
     UI.toggle(page, function()
         return "ARCHER SKILL: " .. (CFG.archerRemote and "REMOTE (RequestSkill)" or "TOMBOL (2/E/R/5/3)"),
