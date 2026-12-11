@@ -20,6 +20,7 @@
 -- SEMUA perpindahan JALAN KAKI (tombol W + pathfinding). Tidak ada teleport.
 -- MENU ATAS: [AUTO HUNT] [AUTO FARM] - tiap fitur punya menu kiri sendiri. 1 fitur jalan sekaligus.
 --   AUTO FARM = auto_farm.lua (panen, tanam, rotasi path) dipindah ke sini.
+--   CLASS: HOUND / WARRIOR / ARCHER (archer = jarak jauh: R > buff tahan E > tahan 3 > mundur)
 -- Tombol keyboard: 0 = start/stop AUTO HUNT | 8 = start/stop AUTO FARM | End = matikan script
 
 local Players = game:GetService("Players")
@@ -59,6 +60,11 @@ local CFG = {
     WARRIOR_CENTER_STAY = 8,
     WARRIOR_SINGLE_ARRIVE = 5, -- WARRIOR: tinggal 1 mob
     WARRIOR_SINGLE_STAY = 8,
+    ARCHER_LOCK_KEY = Enum.KeyCode.R,   -- ARCHER: tombol kunci target (kamera diarahkan ke mob dulu)
+    ARCHER_SKILL_KEY = Enum.KeyCode.Three, -- ARCHER: skill damage (ditahan)
+    ARCHER_CHASE_GAP = 0.5,    -- ARCHER: cek mob mengejar tiap sekian detik
+    ARCHER_CHASE_MOVE = 0.5,   -- ARCHER: mob bergerak >= ini ke arah kita per cek = masih mengejar
+    ARCHER_CALM_TIME = 1.5,    -- ARCHER: berhenti mundur kalau mob tidak mengejar selama ini
     WAYPOINT_REACHED = 3,
     TURN_ANGLE = 40,
     CHECK_GAP = 0.3,
@@ -117,6 +123,11 @@ local CFG = {
     buffHold = 4,
     buffInterval = 75,
     avoidWalk = 20,    -- jalan memutar kalau jalur lewat sedekat ini dari mob "Hindari" (stud). 0 = mati
+    archerRange = 30,      -- ARCHER: dekati mob sampai jarak ini lalu tembak (stud)
+    archerSkillHold = 5,   -- ARCHER: lama tahan skill 3 (detik)
+    archerTimeout = 45,    -- ARCHER: batas waktu satu mob (detik)
+    archerRetreatMax = 10, -- ARCHER: maksimal mundur per putaran (detik)
+    archerComboGap = 18,   -- ARCHER: kombo (R > buff > 3) ke mob berikutnya paling cepat sekian detik setelah mob mati
     aggroRadius = 20,  -- mob INCAR (bukan semua mob) sedekat ini dari karakter ikut diserang (stud). 0 = mati
     preBuff = 10,      -- skill 2 dipakai SEBELUM jalan ke mob kalau jatahnya tinggal < ini (detik)
     areaMinMobs = 3,   -- MULTI AREA: mob incar di area aktif < ini = pindah area
@@ -140,6 +151,7 @@ local CFG = {
     -- ===== Toggle panel (disimpan per akun) =====
     singleTarget = false,
     warriorMode = false,
+    archerMode = false,   -- CLASS ARCHER (kalau true, warriorMode diabaikan)
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
     mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
@@ -204,6 +216,7 @@ local ST = {
     app = "hunt",      -- fitur yang sedang jalan: "hunt" / "farm"
     respawned = false, -- karakter baru (habis mati): tunggu darah penuh > Q > balik
     lastPos = nil,     -- posisi terakhir (untuk balik setelah mati kalau tanpa area)
+    archerReadyAt = 0, -- ARCHER: kombo berikutnya boleh mulai setelah waktu ini
 }
 local conns = {}
 
@@ -237,7 +250,8 @@ local SET = {
     boxes = {},
     FIELDS = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
-        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 }, avoidWalk = { min = 0 },
+        buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
+        archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -248,7 +262,7 @@ local SET = {
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
-    TOGGLES = { "singleTarget", "warriorMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
+    TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode" },
 }
 function SET.valid(key, value)
@@ -989,6 +1003,39 @@ function PRIO.pick()
     end
 end
 
+-- ARCHER: target TERDEKAT yang SENDIRIAN.
+-- "Teman" = SEMUA mob hidup (jenis apa pun) dalam radius gerombolan dari mob itu.
+-- Ada yang sendirian (0 teman) = ambil yang terdekat. Tidak ada = yang temannya paling sedikit, terdekat.
+function MOB.loneTarget(fromPosition)
+    local list = MOB.candidates(false)
+    if #list == 0 then
+        return nil
+    end
+    local others = {}
+    for _, container in ipairs(MOB.all()) do
+        if MOB.alive(container) then
+            local position = MOB.pos(container)
+            if position then
+                table.insert(others, { mob = container, pos = position })
+            end
+        end
+    end
+    local best, bestCount, bestDistance = nil, math.huge, math.huge
+    for _, candidate in ipairs(list) do
+        local count = 0
+        for _, other in ipairs(others) do
+            if other.mob ~= candidate.mob and (other.pos - candidate.pos).Magnitude <= CFG.groupRadius then
+                count += 1
+            end
+        end
+        local distance = (candidate.pos - fromPosition).Magnitude
+        if count < bestCount or (count == bestCount and distance < bestDistance) then
+            best, bestCount, bestDistance = candidate, count, distance
+        end
+    end
+    return best.mob, bestDistance, bestCount
+end
+
 -- MULTI: "terdekat + terbanyak"
 function MOB.bestLead(fromPosition)
     local list = MOB.candidates(false)
@@ -1211,11 +1258,16 @@ function WALK.new()
 end
 
 -- Posisi mob "Hindari" (semua folder)
-function WALK.dangerList()
+-- Mob yang harus dihindari saat jalan:
+--   biasa  : mob mode "Hindari"
+--   ARCHER : SEMUA mob hidup (kecuali target sendiri), karena archer tipis
+function WALK.dangerList(walker)
     local list = {}
+    local avoidAll = walker and walker.avoidAll
     for _, container in ipairs(MOB.all()) do
         local mobType = MOB.typeOf(container)
-        if mobType and MOB.modes[mobType] == "avoid" and MOB.alive(container) then
+        if mobType and container ~= (walker and walker.exclude) and MOB.alive(container)
+            and (avoidAll or MOB.modes[mobType] == "avoid") then
             local position = MOB.pos(container)
             if position then
                 table.insert(list, position)
@@ -1239,7 +1291,7 @@ function WALK.dangerAhead(walker, root, goal)
     if radius <= 0 then
         return nil
     end
-    local dangers = WALK.dangerList()
+    local dangers = WALK.dangerList(walker)
     if #dangers == 0 then
         return nil
     end
@@ -1348,6 +1400,7 @@ end
 -- Hasil: true = sampai
 function WALK.travel(position, label, arrive, maxTime, stopCheck)
     local walker = WALK.new()
+    walker.avoidAll = CFG.archerMode -- archer: jalan memutari semua mob
     local started = os.clock()
     local lastPosition, lastMoveAt, nextStopCheck = nil, os.clock(), 0
     while ST.active and ST.alive do
@@ -1976,6 +2029,174 @@ function HUNT.switchAreaIfNeeded()
     return true
 end
 
+-- ==========================================================
+-- ARCHER: 1 mob (yang paling sendirian)
+--   1. Jalan sampai jarak archerRange (30 stud)
+--   2. Kamera diarahkan ke mob > tekan R (kunci target)
+--   3. Buff: tahan E buffHold detik (kalau jatahnya tiba, ada interval)
+--   4. Tahan skill 3 selama archerSkillHold detik (kamera terus diarahkan ke mob)
+--   5. Mob belum mati: MUNDUR menjauhi mob sampai mob tidak mengejar lagi, lalu ulang dari 1
+-- ==========================================================
+function HUNT.archerAim(root, mob)
+    local position = MOB.pos(mob)
+    if position then
+        C.aim(root, position, "archer bidik", true)
+    end
+end
+
+-- Mundur dari mob sampai mob berhenti mengejar. false = di-STOP / mati
+function HUNT.archerRetreat(mob)
+    local walker = WALK.new()
+    walker.avoidAll, walker.exclude = true, mob -- mundur juga jangan menabrak mob lain
+    local started = os.clock()
+    local lastMobPos, lastCheck, lastChase = nil, 0, os.clock()
+    while ST.active and ST.alive do
+        local _, root = C.get()
+        local position = MOB.pos(mob)
+        if not root or not position or not MOB.alive(mob) then
+            break
+        end
+        local distance = AREA.flatDist(position, root.Position)
+        -- Mob mengejar? (bergerak ke arah kita sejak cek terakhir)
+        if os.clock() - lastCheck >= CFG.ARCHER_CHASE_GAP then
+            if lastMobPos then
+                local toward = C.flatDir(position, root.Position)
+                local moved = (position - lastMobPos) * FLAT
+                if toward and moved:Dot(toward) >= CFG.ARCHER_CHASE_MOVE then
+                    lastChase = os.clock()
+                end
+            end
+            lastMobPos, lastCheck = position, os.clock()
+        end
+        local calm = os.clock() - lastChase
+        if (distance >= CFG.archerRange and calm >= CFG.ARCHER_CALM_TIME)
+            or os.clock() - started >= CFG.archerRetreatMax then
+            break
+        end
+        local away = C.flatDir(position, root.Position) or Vector3.new(0, 0, 1)
+        WALK.step(walker, root, "archer mundur", root.Position + away * 12)
+        setStatus(string.format("ARCHER mundur dari %s (%.0f stud) | tenang %.1f/%.1f dtk",
+            MOB.label(mob), distance, calm, CFG.ARCHER_CALM_TIME))
+        task.wait()
+    end
+    C.holdW(false)
+    return ST.active and ST.alive
+end
+
+function HUNT.archerFight(mob)
+    MARK.group({ mob }, mob)
+    local walker = WALK.new()
+    walker.avoidAll, walker.exclude = true, mob -- dekati target sambil memutari semua mob lain
+    local deadline = os.clock() + CFG.archerTimeout
+    local timedOut, rounds = false, 0
+    while ST.active and ST.alive and MOB.aliveInArea(mob) do
+        deadline += PLR.pauseIfNear()
+        if not ST.active then
+            break
+        end
+        if REST.emergency() then
+            ST.forceRest = "darah kritis"
+            setStatus("Darah kritis! Tinggalkan target, ke safe area")
+            break
+        end
+        if os.clock() > deadline then
+            timedOut = true
+            break
+        end
+        local _, root = C.get()
+        local position = MOB.pos(mob)
+        if not root or not position then
+            break
+        end
+        local distance = AREA.flatDist(position, root.Position)
+        if distance > CFG.archerRange then
+            -- 1. Dekati sampai jarak tembak
+            WALK.step(walker, root, mob, position)
+            setStatus(string.format("ARCHER dekati %s (%.0f / %d stud)", MOB.label(mob), distance, CFG.archerRange))
+            task.wait()
+        else
+            C.holdW(false)
+            walker.waypoints = nil
+            -- Jeda kombo setelah mob sebelumnya mati: tunggu di jarak tembak
+            if os.clock() < ST.archerReadyAt then
+                HUNT.archerAim(root, mob)
+                setStatus(string.format("ARCHER siap di %.0f stud dari %s | kombo lagi %.0f dtk",
+                    distance, MOB.label(mob), ST.archerReadyAt - os.clock()))
+                deadline += 0.5 -- menunggu jeda kombo tidak dihitung ke batas waktu mob
+                if not C.wait(0.5) then break end
+                continue
+            end
+            rounds += 1
+            -- 2. Bidik + R
+            HUNT.archerAim(root, mob)
+            if not C.wait(0.15) then break end
+            C.press(CFG.ARCHER_LOCK_KEY)
+            if not C.wait(CFG.SWITCH_GAP) then break end
+            -- 3. Buff (tahan E) kalau jatahnya tiba
+            if CFG.BUFF_ENABLED and os.clock() >= ST.nextBuff then
+                setStatus(string.format("ARCHER buff: tahan E %s dtk", tostring(CFG.buffHold)))
+                VIM:SendKeyEvent(true, CFG.ATTACK_KEY, false, game)
+                local held = C.wait(CFG.buffHold)
+                VIM:SendKeyEvent(false, CFG.ATTACK_KEY, false, game)
+                if not held then break end
+                ST.nextBuff = os.clock() + CFG.buffInterval
+                if not C.wait(CFG.SWITCH_GAP) then break end
+            end
+            -- 4. Tahan skill 3, kamera terus ke mob
+            local _, aimRoot = C.get()
+            if aimRoot then
+                HUNT.archerAim(aimRoot, mob)
+            end
+            VIM:SendKeyEvent(true, CFG.ARCHER_SKILL_KEY, false, game)
+            local holdUntil = os.clock() + CFG.archerSkillHold
+            local stopped = false
+            while os.clock() < holdUntil do
+                if not ST.active or not ST.alive then
+                    stopped = true
+                    break
+                end
+                if not MOB.alive(mob) then
+                    break
+                end
+                local _, r = C.get()
+                if r then
+                    HUNT.archerAim(r, mob)
+                end
+                setStatus(string.format("ARCHER tahan skill 3: %.1f dtk | putaran %d | buff lagi %.0f dtk",
+                    holdUntil - os.clock(), rounds, math.max(0, ST.nextBuff - os.clock())))
+                task.wait(0.6)
+            end
+            VIM:SendKeyEvent(false, CFG.ARCHER_SKILL_KEY, false, game)
+            if stopped then
+                break
+            end
+            -- 5. Belum mati: mundur sampai mob tidak mengejar
+            if MOB.alive(mob) then
+                if not C.wait(0.3) then break end
+                if MOB.alive(mob) and not HUNT.archerRetreat(mob) then
+                    break
+                end
+            end
+        end
+    end
+    C.holdW(false)
+    MARK.group(nil)
+    if not MOB.alive(mob) then
+        ST.kills += 1
+        ST.archerReadyAt = os.clock() + CFG.archerComboGap
+        print(string.format("[Auto Hunt V2] ARCHER %s mati (%d putaran), kombo berikutnya %d dtk lagi",
+            MOB.label(mob), rounds, CFG.archerComboGap))
+        if not ST.forceRest then
+            DROP.collect()
+        end
+    elseif timedOut then
+        MOB.skipped[mob] = os.clock() + CFG.SKIP_TIME
+        setStatus(string.format("ARCHER: %s kelamaan, dilewati %d dtk", MOB.label(mob), CFG.SKIP_TIME))
+    elseif not AREA.inside(MOB.pos(mob), CFG.AREA_CHASE_MARGIN) then
+        MOB.skipped[mob] = os.clock() + CFG.AREA_OUT_SKIP
+    end
+end
+
 function HUNT.once()
     local _, rootPart = C.get()
     if not rootPart then
@@ -2045,7 +2266,14 @@ function HUNT.once()
     -- D. Pilih target
     PRIO.pick()
     local lead, distance
-    if CFG.singleTarget then
+    if CFG.archerMode then
+        local friends
+        lead, distance, friends = MOB.loneTarget(rootPart.Position)
+        if lead then
+            print(string.format("[Auto Hunt V2] ARCHER target %s (%.0f stud, %d teman di dekatnya)",
+                MOB.label(lead), distance, friends))
+        end
+    elseif CFG.singleTarget then
         lead, distance = QUEUE.take(rootPart.Position)
         if lead then
             print("[Auto Hunt V2] target " .. MOB.label(lead) .. " | " .. QUEUE.text())
@@ -2076,6 +2304,12 @@ function HUNT.once()
             setStatus(type(distance) == "string" and distance or "Tidak ada mob incar di area, cari ulang...")
             C.wait(CFG.EMPTY_WAIT)
         end
+        return
+    end
+
+    -- ARCHER: alur sendiri (dekati 30 stud > R > buff > skill 3 > mundur kalau belum mati)
+    if CFG.archerMode then
+        HUNT.archerFight(lead)
         return
     end
 
@@ -2927,10 +3161,20 @@ do
         CFG.singleTarget = not CFG.singleTarget
     end)
     UI.toggle(page, function()
+        if CFG.archerMode then
+            return "CLASS: ARCHER (R > buff > tahan 3, jarak)", Color3.fromRGB(150, 110, 40)
+        end
         return CFG.warriorMode and "CLASS: WARRIOR (skill 1, ke tengah)" or "CLASS: HOUND (skill 3, 4 arah)",
             CFG.warriorMode and Color3.fromRGB(150, 50, 50) or Color3.fromRGB(60, 110, 60)
     end, function()
-        CFG.warriorMode = not CFG.warriorMode
+        -- HOUND > WARRIOR > ARCHER > HOUND
+        if CFG.archerMode then
+            CFG.archerMode, CFG.warriorMode = false, false
+        elseif CFG.warriorMode then
+            CFG.archerMode, CFG.warriorMode = true, false
+        else
+            CFG.warriorMode = true
+        end
     end)
     UI.toggle(page, function()
         if not CFG.PAUSE_ON_PLAYER then
@@ -2949,6 +3193,15 @@ do
     UI.field(page, "buffInterval", "Interval skill 2 (dtk)")
     UI.field(page, "preBuff", "Skill 2 sblm ke mob jika sisa < (dtk)")
     UI.field(page, "aggroRadius", "Ikut serang Incar dalam (stud)")
+    UI.section(page, "ARCHER")
+    UI.field(page, "archerRange", "Jarak tembak (stud)")
+    UI.field(page, "archerSkillHold", "Tahan skill 3 (dtk)")
+    UI.field(page, "archerTimeout", "Batas waktu per mob (dtk)")
+    UI.field(page, "archerRetreatMax", "Maksimal mundur (dtk)")
+    UI.field(page, "archerComboGap", "Jeda kombo stlh mob mati (dtk)")
+    UI.note(page, "ARCHER: pilih mob paling sendirian > dekati sampai jarak tembak > kamera ke mob + R > "
+        .. "buff tahan E (pakai 'Tahan E skill 2' & 'Interval skill 2') > tahan 3 > belum mati = mundur "
+        .. "sampai mob tidak mengejar, ulang.", 58)
     UI.note(page, "Kolom disimpan otomatis per akun saat selesai diketik. Isi yang tidak valid dikembalikan.", 30)
 end
 
@@ -3466,7 +3719,8 @@ function UI.refreshProfiles()
             and (type(profile.area.areas) == "table" and #profile.area.areas or (profile.area.center and 1 or 0)) or 0
         local hasArea = areaCount > 0
         local text = string.format("%s%s | %s %s%s", name == PROFILE.current and "> " or "", name,
-            settings.warriorMode and "WARRIOR" or "HOUND", settings.singleTarget and "SINGLE" or "MULTI",
+            settings.archerMode and "ARCHER" or settings.warriorMode and "WARRIOR" or "HOUND",
+            settings.singleTarget and "SINGLE" or "MULTI",
             hasArea and (" | " .. areaCount .. " area") or "")
         UI.listRow(UI.profileList, text, name == PROFILE.current and UI.COL.accent or UI.COL.text, {
             { "MUAT", UI.COL.blue, function()
