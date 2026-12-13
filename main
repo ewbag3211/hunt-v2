@@ -222,7 +222,14 @@ local CFG = {
     farmLockCam = false,
     farmJumpAfter = true,    -- tekan spasi 1x tiap selesai panen
     farmToolSlot = 14,       -- quick slot alat gather tanaman, dipakai sebelum panen (0 = mati)
-    farmLiveSlot = 16,       -- quick slot alat ternak, dipakai sebelum collect ternak (0 = mati)     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
+    farmLiveSlot = 16,       -- quick slot alat ternak, dipakai sebelum collect ternak (0 = mati)
+    prodAuto = false,        -- PRODUKSI: jalan otomatis tiap prodEvery menit
+    prodMachineId = "25",    -- PRODUKSI: id mesin (argumen pertama RequestStart)
+    prodRecipe = "Recipe_Proc_Yarn", -- PRODUKSI: resep
+    prodFirstSlot = 1,       -- PRODUKSI: nomor slot pertama
+    prodSlots = 4,           -- PRODUKSI: jumlah slot
+    prodGap = 1,             -- PRODUKSI: jeda antar slot (detik)
+    prodEvery = 20,          -- PRODUKSI: jeda antar putaran (menit) = lama 1x produksi     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
     farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
     farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
     farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
@@ -313,12 +320,15 @@ local SET = {
         farmRadius = { min = 1 }, farmDelay = { min = 1 }, farmStay = { min = 1 }, farmPlantGap = { min = 0.1 },
         farmCollectEvery = { min = 3 }, farmCollectGap = { min = 0.1 },
         farmToolSlot = { min = 0, max = 99 }, farmLiveSlot = { min = 0, max = 99 },
+        prodFirstSlot = { min = 0, max = 99 }, prodSlots = { min = 1, max = 20 }, prodGap = { min = 0.2 },
+        prodEvery = { min = 1 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
-        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff" },
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff",
+        "prodAuto", "prodMachineId", "prodRecipe" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -5133,6 +5143,126 @@ local function setupFarm()
         while ST.alive do
             if UI.currentTab == "TERNAK" and FARM.collectInfo then
                 FARM.collectInfo.Text = FARM.collectStatus or ""
+            end
+            task.wait(0.5)
+        end
+    end)
+
+    -- ==========================================================
+    -- PRODUKSI (misal Yarn): Remotes.Processing.RequestStart(idMesin, slot, resep)
+    -- Tiap putaran: slot pertama .. slot terakhir, jeda prodGap detik antar slot.
+    -- AUTO: putaran berikutnya prodEvery menit setelah putaran sebelumnya mulai.
+    -- Jalan sendiri di belakang (tidak perlu START), bisa bareng hunt / panen.
+    -- ==========================================================
+    FARM.prodRounds = 0
+    FARM.prodNext = nil
+    FARM.prodStatus = "Isi ID mesin & resep, lalu PRODUKSI SEKARANG / nyalakan AUTO"
+    local producing = false
+    function FARM.produce()
+        if producing then
+            return
+        end
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local processing = remotes and remotes:FindFirstChild("Processing")
+        local startRemote = processing and processing:FindFirstChild("RequestStart")
+        if not startRemote then
+            FARM.prodStatus = "Remote Processing.RequestStart tidak ditemukan"
+            return
+        end
+        local machine = tostring(CFG.prodMachineId):match("^%s*(.-)%s*$")
+        local recipe = tostring(CFG.prodRecipe):match("^%s*(.-)%s*$")
+        if machine == "" or recipe == "" then
+            FARM.prodStatus = "ID mesin / resep kosong"
+            return
+        end
+        producing = true
+        local first = math.floor(CFG.prodFirstSlot)
+        local last = first + math.floor(CFG.prodSlots) - 1
+        local sent = 0
+        for slot = first, last do
+            if not ST.alive then
+                break
+            end
+            local ok, err = pcall(function()
+                startRemote:FireServer(machine, slot, recipe)
+            end)
+            if ok then
+                sent += 1
+            else
+                print("[Auto Farm] produksi slot " .. slot .. " gagal: " .. tostring(err))
+            end
+            FARM.prodStatus = string.format("Produksi %s: slot %d/%d (mesin %s)", recipe, slot - first + 1, last - first + 1, machine)
+            if slot < last then
+                task.wait(CFG.prodGap)
+            end
+        end
+        producing = false
+        FARM.prodRounds += 1
+        print(string.format("[Auto Farm] produksi #%d: %s di mesin %s, %d slot dikirim", FARM.prodRounds, recipe, machine, sent))
+        FARM.prodStatus = string.format("Produksi #%d dikirim: %d slot (%s) | %s", FARM.prodRounds, sent, recipe, os.date("%H:%M:%S"))
+    end
+
+    -- AUTO PRODUKSI: langsung saat dinyalakan, lalu tiap prodEvery menit
+    task.spawn(function()
+        while ST.alive do
+            if CFG.prodAuto then
+                if not FARM.prodNext then
+                    FARM.prodNext = os.clock() -- baru dinyalakan: langsung
+                end
+                if os.clock() >= FARM.prodNext then
+                    FARM.prodNext = os.clock() + CFG.prodEvery * 60
+                    pcall(FARM.produce)
+                end
+            else
+                FARM.prodNext = nil
+            end
+            task.wait(1)
+        end
+    end)
+
+    page = UI.page("PRODUKSI", 5)
+    UI.section(page, "AUTO PRODUKSI")
+    UI.note(page, "Kirim RequestStart(ID mesin, slot, resep) ke tiap slot. Jalan sendiri tanpa START, bisa bareng hunt / panen.", 30)
+    local function textSetting(key, placeholder, label)
+        UI.note(page, label, 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            local value = box.Text:match("^%s*(.-)%s*$")
+            if value ~= "" then
+                CFG[key] = value
+                SET.save()
+            end
+            box.Text = tostring(CFG[key])
+        end)
+        return box
+    end
+    textSetting("prodMachineId", "id mesin, misal 25", "ID mesin:")
+    textSetting("prodRecipe", "resep, misal Recipe_Proc_Yarn", "Resep:")
+    UI.field(page, "prodFirstSlot", "Slot pertama")
+    UI.field(page, "prodSlots", "Jumlah slot")
+    UI.field(page, "prodGap", "Jeda antar slot (dtk)")
+    UI.field(page, "prodEvery", "Jeda antar putaran (menit)")
+    UI.button(page, "PRODUKSI SEKARANG", UI.COL.green, function()
+        task.spawn(FARM.produce)
+    end)
+    UI.toggle(page, function()
+        return "AUTO PRODUKSI: " .. (CFG.prodAuto and "ON" or "OFF"), CFG.prodAuto and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.prodAuto = not CFG.prodAuto
+    end)
+    FARM.prodInfo = UI.info(page, 44)
+
+    -- Status produksi (dengan hitung mundur) 2x per detik saat tab PRODUKSI terbuka
+    task.spawn(function()
+        while ST.alive do
+            if UI.currentTab == "PRODUKSI" and FARM.prodInfo then
+                local text = FARM.prodStatus or ""
+                if CFG.prodAuto and FARM.prodNext and not producing then
+                    local left = math.max(0, FARM.prodNext - os.clock())
+                    text = text .. string.format("\nPutaran berikutnya: %02d:%02d", math.floor(left / 60), math.floor(left % 60))
+                end
+                FARM.prodInfo.Text = text
             end
             task.wait(0.5)
         end
