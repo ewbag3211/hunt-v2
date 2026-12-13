@@ -170,6 +170,8 @@ local CFG = {
     gfxShadows = false,    -- matikan bayangan
     gfxPlain = false,      -- tekstur polos: material SmoothPlastic, warna abu-abu, tekstur/decal disembunyikan
     gfx3dOff = false,      -- matikan render 3D (layar kosong, game & script tetap jalan)
+    gfxTerrain = false,    -- terrain polos: warna material abu-abu, air datar, rumput dekorasi mati
+    gfxNoAnim = false,     -- hentikan animasi mob & pemain lain (karakter sendiri TIDAK)
     gfxFps = 0,            -- batas FPS (0 = tidak dibatasi), butuh setfpscap dari executor
     walkMove = true,       -- JALAN: GERAK TANPA KAMERA (Humanoid:Move = jalur yang sama dengan tombol W)
     walkMoveTo = false,    -- JALAN: MoveTo per waypoint (kamera bebas). Dua-duanya false = W + kamera (bawaan)
@@ -327,7 +329,7 @@ local SET = {
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
-        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff",
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim",
         "prodAuto", "prodMachineId", "prodRecipe" },
 }
 function SET.valid(key, value)
@@ -5430,7 +5432,7 @@ local function setupGraphic()
         effects = setmetatable({}, { __mode = "k" }),
         parts = setmetatable({}, { __mode = "k" }),
         decals = setmetatable({}, { __mode = "k" }),
-        surfaces = {}, atmosphere = nil, shadows = nil,
+        surfaces = {}, atmosphere = nil, shadows = nil, terrain = nil,
     }
     local GFX = { busy = {} }
 
@@ -5578,10 +5580,97 @@ local function setupGraphic()
             pcall(setfpscap, CFG.gfxFps > 0 and CFG.gfxFps or 0)
         end
     end
+    -- ---------- TERRAIN ----------
+    function GFX.applyTerrain()
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if not terrain then
+            return
+        end
+        if CFG.gfxTerrain then
+            if not saved.terrain then
+                saved.terrain = {
+                    colors = {}, decoration = nil,
+                    water = { terrain.WaterWaveSize, terrain.WaterWaveSpeed, terrain.WaterReflectance, terrain.WaterColor },
+                }
+                pcall(function()
+                    saved.terrain.decoration = terrain.Decoration
+                end)
+            end
+            for _, material in ipairs(Enum.Material:GetEnumItems()) do
+                local ok, color = pcall(function()
+                    return terrain:GetMaterialColor(material)
+                end)
+                if ok and color then
+                    if saved.terrain.colors[material] == nil then
+                        saved.terrain.colors[material] = color
+                    end
+                    pcall(function()
+                        terrain:SetMaterialColor(material, GRAY)
+                    end)
+                end
+            end
+            terrain.WaterWaveSize, terrain.WaterWaveSpeed, terrain.WaterReflectance = 0, 0, 0
+            terrain.WaterColor = GRAY
+            pcall(function()
+                terrain.Decoration = false -- rumput dekorasi
+            end)
+        elseif saved.terrain then
+            for material, color in pairs(saved.terrain.colors) do
+                pcall(function()
+                    terrain:SetMaterialColor(material, color)
+                end)
+            end
+            local water = saved.terrain.water
+            terrain.WaterWaveSize, terrain.WaterWaveSpeed, terrain.WaterReflectance, terrain.WaterColor =
+                water[1], water[2], water[3], water[4]
+            if saved.terrain.decoration ~= nil then
+                pcall(function()
+                    terrain.Decoration = saved.terrain.decoration
+                end)
+            end
+            saved.terrain = nil
+        end
+    end
+
+    -- ---------- ANIMASI (mob & pemain lain, BUKAN karakter sendiri) ----------
+    local animConns = setmetatable({}, { __mode = "k" })
+    local function isOwn(object)
+        return player.Character ~= nil and object:IsDescendantOf(player.Character)
+    end
+    local function animOne(animator)
+        if not animator:IsA("Animator") or isOwn(animator) then
+            return
+        end
+        if CFG.gfxNoAnim then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                pcall(function()
+                    track:Stop(0)
+                end)
+            end
+            if not animConns[animator] then
+                animConns[animator] = animator.AnimationPlayed:Connect(function(track)
+                    if CFG.gfxNoAnim and not isOwn(animator) then
+                        pcall(function()
+                            track:Stop(0)
+                        end)
+                    end
+                end)
+            end
+        elseif animConns[animator] then
+            animConns[animator]:Disconnect()
+            animConns[animator] = nil
+        end
+    end
+    function GFX.applyAnim()
+        processAll("anim", workspace, animOne)
+    end
+
     function GFX.applyAll()
         GFX.applyEffects()
         GFX.applyShadows()
         GFX.applyPlain()
+        GFX.applyTerrain()
+        GFX.applyAnim()
         GFX.apply3d()
         GFX.applyFps()
     end
@@ -5594,6 +5683,11 @@ local function setupGraphic()
         if CFG.gfxPlain then
             task.defer(function()
                 pcall(plainOne, object, true)
+            end)
+        end
+        if CFG.gfxNoAnim and object:IsA("Animator") then
+            task.defer(function()
+                pcall(animOne, object)
             end)
         end
     end)
@@ -5626,6 +5720,20 @@ local function setupGraphic()
     end, function()
         CFG.gfxPlain = not CFG.gfxPlain
         GFX.applyPlain()
+    end)
+    UI.toggle(page, function()
+        return "TERRAIN POLOS (tanah, air, rumput): " .. (CFG.gfxTerrain and "ON" or "OFF"),
+            CFG.gfxTerrain and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxTerrain = not CFG.gfxTerrain
+        GFX.applyTerrain()
+    end)
+    UI.toggle(page, function()
+        return "MATIKAN ANIMASI MOB & PEMAIN LAIN: " .. (CFG.gfxNoAnim and "ON" or "OFF"),
+            CFG.gfxNoAnim and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxNoAnim = not CFG.gfxNoAnim
+        GFX.applyAnim()
     end)
     UI.toggle(page, function()
         return "MATIKAN RENDER 3D (layar kosong): " .. (CFG.gfx3dOff and "ON" or "OFF"),
