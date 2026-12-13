@@ -120,6 +120,11 @@ local CFG = {
     CAM_DEADZONE = 6,          -- kamera diam sampai arah meleset lebih dari ini (derajat), anti goyang
     CAM_SMOOTH = 4,
     CAM_IN_FIGHT = false,
+    FACE_MOB_BODY = true,      -- saat menyerang: putar BADAN menghadap mob (kamera tidak disentuh)
+    FACE_MOB_ANGLE = 20,       -- (diputar kalau melenceng lebih dari ini, derajat)
+    TARGET_SWITCH_GAIN = 5,    -- target baru dipilih hanya kalau lebih dekat sekian stud (anti bolak-balik)
+    CAM_NEAR_DIST = 12,        -- tujuan lebih dekat dari ini = kamera lebih santai (anti getar)
+    CAM_NEAR_DEADZONE = 25,    -- (zona diam kamera saat tujuan dekat, derajat)
     -- Jalan mode MOVETO (dari script teman): Humanoid:MoveTo per waypoint jalur
     MOVETO_REACH = 2.5,        -- sedekat ini ke waypoint = lanjut ke waypoint berikutnya (stud)
     WAYPOINT_TIMEOUT = 2.5,    -- 1 waypoint tidak tercapai selama ini = lompat + hitung ulang jalur
@@ -155,7 +160,8 @@ local CFG = {
     autoRespawn = false,   -- AUTO RESPAWN: darah habis > tunggu > RequestRespawn > tunggu > Q > lanjut
     respawnWait = 10,      -- tunggu setelah mati sebelum respawn (detik)
     respawnQWait = 2,      -- tunggu setelah respawn sebelum tekan Q / pegang senjata (detik)
-    walkMoveTo = true,     -- JALAN: true = MoveTo per waypoint (kamera bebas), false = W + kamera
+    walkMove = true,       -- JALAN: GERAK TANPA KAMERA (Humanoid:Move = jalur yang sama dengan tombol W)
+    walkMoveTo = false,    -- JALAN: MoveTo per waypoint (kamera bebas). Dua-duanya false = W + kamera (bawaan)
     houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
     houndLvWhirlwind = 18, -- HOUND: level Skill_Whirlwind
     archerRemote = true,   -- ARCHER: pakai remote Combat.RequestSkill (false = pakai tombol 2/E/R/5/3)
@@ -300,7 +306,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -447,11 +453,41 @@ end
 
 -- "Sedang jalan". Mode W: tahan tombol W. Mode MOVETO: hanya penanda (gerak dari Humanoid:MoveTo),
 -- berhenti = MoveTo ke posisi sendiri.
+C.moveDir = nil
+C.moveBound = false
 function C.holdW(down)
     if down == ST.wHeld then
         return
     end
     ST.wHeld = down
+    if CFG.walkMove then
+        -- GERAK TANPA KAMERA: Humanoid:Move(C.moveDir) tiap frame, dipasang SETELAH script kontrol
+        -- Roblox (RenderPriority.Character + 1) supaya tidak ditimpa. Sama dengan jalan pakai W.
+        local RunService = game:GetService("RunService")
+        if down then
+            if not C.moveBound then
+                C.moveBound = true
+                RunService:BindToRenderStep("AutoHuntV2Move", Enum.RenderPriority.Character.Value + 1, function()
+                    local _, _, humanoid = C.get()
+                    if humanoid and ST.wHeld and C.moveDir then
+                        humanoid:Move(C.moveDir, false)
+                    end
+                end)
+            end
+        else
+            if C.moveBound then
+                C.moveBound = false
+                pcall(function()
+                    RunService:UnbindFromRenderStep("AutoHuntV2Move")
+                end)
+            end
+            local _, _, humanoid = C.get()
+            if humanoid then
+                humanoid:Move(Vector3.zero, false)
+            end
+        end
+        return
+    end
     if CFG.walkMoveTo then
         if not down then
             local _, root, humanoid = C.get()
@@ -554,8 +590,11 @@ function C.steer(root, point)
         if off < 1.5 then
             C.steering = false
         end
-    elseif off > CFG.CAM_DEADZONE then
-        C.steering = true
+    else
+        local near = ((root.Position - point) * FLAT).Magnitude < CFG.CAM_NEAR_DIST
+        if off > (near and CFG.CAM_NEAR_DEADZONE or CFG.CAM_DEADZONE) then
+            C.steering = true -- tujuan dekat = zona diam lebih lebar (anti getar)
+        end
     end
     if not C.steering then
         -- Arah sebenarnya ke titik (bukan yang diperhalus) untuk keputusan berhenti jalan
@@ -569,6 +608,19 @@ function C.steer(root, point)
     camera.CFrame = CFrame.lookAt(eye, focus)
     local realDiff = (math.atan2(want.X, want.Z) - current + math.pi) % (2 * math.pi) - math.pi
     return math.deg(math.abs(realDiff))
+end
+
+-- Putar BADAN karakter menghadap titik (tanpa kamera), kalau melenceng > FACE_MOB_ANGLE
+function C.faceBody(root, point)
+    local want = C.flatDir(root.Position, point)
+    if not want then
+        return
+    end
+    local look = root.CFrame.LookVector * FLAT
+    if look.Magnitude > 0.01 and math.deg(math.acos(math.clamp(look.Unit:Dot(want), -1, 1))) <= CFG.FACE_MOB_ANGLE then
+        return
+    end
+    root.CFrame = CFrame.lookAt(root.Position, root.Position + want)
 end
 
 function C.turnIfNeeded(root, point, source)
@@ -1459,6 +1511,34 @@ function WALK.smoothMove(root, point)
     C.holdW(off <= CFG.CAM_STOP_ANGLE)
 end
 
+-- MODE GERAK: arah jalan = ke titik (badan berbelok sendiri), kamera tidak disentuh.
+-- Pengaman sama dengan MoveTo: 3 detik tidak bergeser sama sekali = kembali ke W + KAMERA
+function WALK.movePoint(walker, root, point)
+    local dir = C.flatDir(root.Position, point)
+    if dir then
+        C.moveDir = dir
+    end
+    C.holdW(true)
+    local now = os.clock()
+    if not walker.mvCheckPos or now - (walker.mvLastCall or 0) > 0.5 then
+        walker.mvCheckPos, walker.mvCheckAt = root.Position, now
+    elseif (root.Position - walker.mvCheckPos).Magnitude > 1 then
+        walker.mvCheckPos, walker.mvCheckAt = root.Position, now
+        walker.mvWorked = true
+    elseif not walker.mvWorked and now - walker.mvCheckAt > 3 then
+        warn("[Auto Hunt V2] GERAK tanpa kamera tidak menggerakkan karakter di game ini: pindah ke W + KAMERA")
+        setStatus("GERAK tanpa kamera tidak jalan di game ini, pindah ke W + KAMERA")
+        C.holdW(false)
+        CFG.walkMove = false
+        SET.save()
+        if C.onWalkModeChanged then
+            C.onWalkModeChanged()
+        end
+        walker.waypoints = nil
+    end
+    walker.mvLastCall = now
+end
+
 -- MODE MOVETO: suruh Humanoid jalan ke titik (dikirim ulang kalau titik berubah / tiap 1 dtk)
 function WALK.moveToPoint(walker, root, point)
     local humanoid = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
@@ -1471,6 +1551,26 @@ function WALK.moveToPoint(walker, root, point)
         walker.nextMoveTo = os.clock() + 1
     end
     C.holdW(true) -- penanda "sedang jalan"
+    -- Pengaman: MoveTo tidak menggerakkan karakter sama sekali (dibatalkan script game)
+    -- selama 3 detik = pindah otomatis ke mode W + KAMERA
+    local now = os.clock()
+    if not walker.mtCheckPos or now - (walker.mtLastCall or 0) > 0.5 then
+        walker.mtCheckPos, walker.mtCheckAt = root.Position, now
+    elseif (root.Position - walker.mtCheckPos).Magnitude > 1 then
+        walker.mtCheckPos, walker.mtCheckAt = root.Position, now
+        walker.mtWorked = true
+    elseif not walker.mtWorked and now - walker.mtCheckAt > 3 then
+        warn("[Auto Hunt V2] MoveTo tidak menggerakkan karakter di game ini: pindah ke mode W + KAMERA")
+        setStatus("MoveTo tidak jalan di game ini, pindah ke W + KAMERA")
+        ST.wHeld = false
+        CFG.walkMoveTo = false
+        SET.save()
+        if C.onWalkModeChanged then
+            C.onWalkModeChanged() -- tulisan tombol JALAN di tab HUNT ikut berubah
+        end
+        walker.waypoints = nil
+    end
+    walker.mtLastCall = now
 end
 
 -- 1 langkah jalan (dipanggil tiap frame)
@@ -1503,7 +1603,9 @@ function WALK.step(walker, root, target, targetPosition)
             walker.detour = nil
             walker.waypoints = nil -- hitung jalur baru dari sini
         else
-            if CFG.walkMoveTo then
+            if CFG.walkMove then
+                WALK.movePoint(walker, root, walker.detour)
+            elseif CFG.walkMoveTo then
                 WALK.moveToPoint(walker, root, walker.detour)
             elseif CFG.SMOOTH_CAM then
                 WALK.smoothMove(root, walker.detour)
@@ -1527,7 +1629,7 @@ function WALK.step(walker, root, target, targetPosition)
         end
         walker.waypointStart = os.clock()
         walker.moveTarget = nil
-        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo and not CFG.walkMove then
             C.aim(root, walker.waypoints[walker.index].position, "path baru")
         end
     end
@@ -1551,7 +1653,7 @@ function WALK.step(walker, root, target, targetPosition)
                 C.press(Enum.KeyCode.Space)
             end
         end
-        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo and not CFG.walkMove then
             C.aim(root, point.position, "belok waypoint", true)
         end
     end
@@ -1573,7 +1675,9 @@ function WALK.step(walker, root, target, targetPosition)
         if danger then
             walker.detour = WALK.detourPoint(root, danger, direction, dangerRadius)
             walker.detourUntil = os.clock() + CFG.DETOUR_MAX
-            if CFG.walkMoveTo then
+            if CFG.walkMove then
+                WALK.movePoint(walker, root, walker.detour)
+            elseif CFG.walkMoveTo then
                 WALK.moveToPoint(walker, root, walker.detour)
             elseif CFG.SMOOTH_CAM then
                 WALK.smoothMove(root, walker.detour)
@@ -1583,7 +1687,7 @@ function WALK.step(walker, root, target, targetPosition)
             end
             return
         end
-        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo and not CFG.walkMove then
             C.turnIfNeeded(root, point.position, "koreksi arah jalan")
         end
         -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
@@ -1593,7 +1697,10 @@ function WALK.step(walker, root, target, targetPosition)
             ST.nextOptionalHit = os.clock() + CFG.attackGap
         end
     end
-    if CFG.walkMoveTo then
+    if CFG.walkMove then
+        -- GERAK: arah ke titik 8 stud di depan sepanjang jalur (kamera tidak disentuh)
+        WALK.movePoint(walker, root, WALK.lookAhead(walker, root))
+    elseif CFG.walkMoveTo then
         -- MoveTo ke waypoint sekarang (kamera tidak disentuh)
         WALK.moveToPoint(walker, root, point.position)
     elseif CFG.SMOOTH_CAM then
@@ -2098,6 +2205,8 @@ function REST.runInPlace(reason)
                 walker.waypoints = nil
                 if CFG.CAM_IN_FIGHT then
                     C.turnIfNeeded(root, position, "dadakan hadap mob")
+                elseif CFG.FACE_MOB_BODY then
+                    C.faceBody(root, position)
                 end
                 if ST.selectedDamageWarrior ~= warrior then
                     C.press(damageKey)
@@ -2796,6 +2905,15 @@ function HUNT.once()
                 target, targetPosition, targetDistance = mob, position, d
             end
         end
+        -- Anti bolak-balik: tetap di target sebelumnya kecuali yang baru jauh lebih dekat
+        if target and walker.lastTarget and walker.lastTarget ~= target and table.find(alive, walker.lastTarget) then
+            local keepPosition = MOB.pos(walker.lastTarget)
+            local keepDistance = keepPosition and (keepPosition - root.Position).Magnitude
+            if keepDistance and keepDistance - targetDistance < CFG.TARGET_SWITCH_GAIN then
+                target, targetPosition, targetDistance = walker.lastTarget, keepPosition, keepDistance
+            end
+        end
+        walker.lastTarget = target
         if not target then
             break
         end
@@ -2832,11 +2950,15 @@ function HUNT.once()
                 end
             end
             walker.waypoints = nil
-            if CFG.CAM_IN_FIGHT and os.clock() >= (walker.nextFace or 0) then
-                walker.nextFace = os.clock() + 0.5
+            if os.clock() >= (walker.nextFace or 0) then
+                walker.nextFace = os.clock() + (CFG.CAM_IN_FIGHT and 0.5 or 0.3)
                 local facePosition = MOB.pos(target)
                 if facePosition then
-                    C.turnIfNeeded(root, facePosition, "hadap mob")
+                    if CFG.CAM_IN_FIGHT then
+                        C.turnIfNeeded(root, facePosition, "hadap mob")
+                    elseif CFG.FACE_MOB_BODY then
+                        C.faceBody(root, facePosition) -- badan menghadap mob, kamera diam
+                    end
                 end
             end
             local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
@@ -3514,11 +3636,22 @@ do
         CFG.avoidPlayerMobs = not CFG.avoidPlayerMobs
     end)
     UI.toggle(page, function()
-        return CFG.walkMoveTo and "JALAN: MOVETO PER WAYPOINT (kamera bebas)" or "JALAN: W + KAMERA",
-            CFG.walkMoveTo and UI.COL.purple or UI.COL.gray
+        if CFG.walkMove then
+            return "JALAN: GERAK TANPA KAMERA (seperti W)", UI.COL.purple
+        elseif CFG.walkMoveTo then
+            return "JALAN: MOVETO PER WAYPOINT", UI.COL.orange
+        end
+        return "JALAN: W + KAMERA", UI.COL.gray
     end, function()
         C.holdW(false) -- hentikan cara jalan lama sebelum ganti
-        CFG.walkMoveTo = not CFG.walkMoveTo
+        -- W + KAMERA > GERAK TANPA KAMERA > MOVETO > W + KAMERA
+        if CFG.walkMove then
+            CFG.walkMove, CFG.walkMoveTo = false, true
+        elseif CFG.walkMoveTo then
+            CFG.walkMove, CFG.walkMoveTo = false, false
+        else
+            CFG.walkMove, CFG.walkMoveTo = true, false
+        end
     end)
     UI.toggle(page, function()
         return "AUTO RESPAWN: " .. (CFG.autoRespawn and "ON" or "OFF"),
@@ -4408,7 +4541,8 @@ local function setupFarm()
             return false
         end
         local lockCam = CFG.farmLockCam or CFG.walkMoveTo
-        if not lockCam then
+        local moveMode = not lockCam and CFG.walkMove -- GERAK tanpa kamera
+        if not lockCam and not moveMode then
             C.aim(root, target, "farm jalan", true)
         end
         local lastPosition, lastMove, nextCheck, nextMoveTo = root.Position, os.clock(), 0, 0
@@ -4424,7 +4558,7 @@ local function setupFarm()
             end
             if os.clock() >= nextCheck then
                 nextCheck = os.clock() + 0.3
-                if not lockCam then
+                if not lockCam and not moveMode then
                     C.turnIfNeeded(root, target, "farm koreksi arah")
                 end
                 if (root.Position - lastPosition).Magnitude >= STUCK_DISTANCE then
@@ -4440,6 +4574,9 @@ local function setupFarm()
                     humanoid:MoveTo(target)
                 end
             else
+                if moveMode then
+                    C.moveDir = C.flatDir(root.Position, target) or C.moveDir
+                end
                 C.holdW(true)
             end
             if onStatus then
@@ -5082,6 +5219,11 @@ end
 
 AREA.onChanged = function()
     UI.refreshArea()
+end
+C.onWalkModeChanged = function()
+    for _, update in ipairs(UI.toggleUpdaters) do
+        update()
+    end
 end
 
 -- Mati / respawn: setelah karakter baru muncul, tunggu darah penuh > jalan balik
