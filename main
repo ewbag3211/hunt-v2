@@ -30,7 +30,15 @@ local UIS = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local HttpService = game:GetService("HttpService")
 
+-- Tunggu game & karakter selesai loading (penting saat dijalankan otomatis setelah pindah server)
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
 local player = Players.LocalPlayer
+if not player.Character then
+    player.CharacterAdded:Wait()
+end
+player.Character:WaitForChild("HumanoidRootPart", 15)
 local FLAT = Vector3.new(1, 0, 1)
 
 -- Matikan versi lain kalau masih jalan (jangan jalan bareng)
@@ -111,7 +119,13 @@ local CFG = {
     CAM_STOP_ANGLE = 100,      -- arah meleset lebih dari ini = berhenti jalan dulu sambil berputar
     CAM_DEADZONE = 6,          -- kamera diam sampai arah meleset lebih dari ini (derajat), anti goyang
     CAM_SMOOTH = 4,
-    CAM_IN_FIGHT = false,      -- false = kamera TIDAK disentuh saat dekat / menyerang mob (hanya saat jalan)            -- seberapa cepat arah tujuan diikuti (lebih kecil = lebih halus / lambat)
+    CAM_IN_FIGHT = false,
+    -- Jalan mode MOVETO (dari script teman): Humanoid:MoveTo per waypoint jalur
+    MOVETO_REACH = 2.5,        -- sedekat ini ke waypoint = lanjut ke waypoint berikutnya (stud)
+    WAYPOINT_TIMEOUT = 2.5,    -- 1 waypoint tidak tercapai selama ini = lompat + hitung ulang jalur
+    STUCK_ALT_TIME = 10,       -- macet di tempat yang sama selama ini (walau sudah lompat) = coba jalur alternatif
+    STUCK_ALT_MOVE = 4,        -- (bergerak kurang dari sekian stud dihitung macet)
+    STUCK_ALT_SIDE = 12,       -- jalur alternatif: memutar lewat samping sejauh ini (stud)      -- false = kamera TIDAK disentuh saat dekat / menyerang mob (hanya saat jalan)            -- seberapa cepat arah tujuan diikuti (lebih kecil = lebih halus / lambat)
 
     -- Jalan memutari mob "Hindari"
     AVOID_LOOKAHEAD = 35,      -- jalur sejauh ini ke depan yang dicek (stud)
@@ -141,6 +155,7 @@ local CFG = {
     autoRespawn = false,   -- AUTO RESPAWN: darah habis > tunggu > RequestRespawn > tunggu > Q > lanjut
     respawnWait = 10,      -- tunggu setelah mati sebelum respawn (detik)
     respawnQWait = 2,      -- tunggu setelah respawn sebelum tekan Q / pegang senjata (detik)
+    walkMoveTo = true,     -- JALAN: true = MoveTo per waypoint (kamera bebas), false = W + kamera
     houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
     houndLvWhirlwind = 18, -- HOUND: level Skill_Whirlwind
     archerRemote = true,   -- ARCHER: pakai remote Combat.RequestSkill (false = pakai tombol 2/E/R/5/3)
@@ -285,7 +300,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -430,11 +445,22 @@ function C.attackHit(warrior)
     end
 end
 
+-- "Sedang jalan". Mode W: tahan tombol W. Mode MOVETO: hanya penanda (gerak dari Humanoid:MoveTo),
+-- berhenti = MoveTo ke posisi sendiri.
 function C.holdW(down)
     if down == ST.wHeld then
         return
     end
     ST.wHeld = down
+    if CFG.walkMoveTo then
+        if not down then
+            local _, root, humanoid = C.get()
+            if humanoid and root then
+                humanoid:MoveTo(root.Position)
+            end
+        end
+        return
+    end
     VIM:SendKeyEvent(down, Enum.KeyCode.W, false, game)
 end
 
@@ -1343,16 +1369,19 @@ end
 -- Mob yang harus dihindari saat jalan:
 --   biasa  : mob mode "Hindari"
 --   ARCHER : SEMUA mob hidup (kecuali target sendiri), karena archer tipis
+-- Hasil: { { pos = Vector3, r = radius }, ... }
 function WALK.dangerList(walker)
     local list = {}
     local avoidAll = walker and walker.avoidAll
-    for _, container in ipairs(MOB.all()) do
-        local mobType = MOB.typeOf(container)
-        if mobType and container ~= (walker and walker.exclude) and MOB.alive(container)
-            and (avoidAll or MOB.modes[mobType] == "avoid") then
-            local position = MOB.pos(container)
-            if position then
-                table.insert(list, position)
+    if CFG.avoidWalk > 0 then
+        for _, container in ipairs(MOB.all()) do
+            local mobType = MOB.typeOf(container)
+            if mobType and container ~= (walker and walker.exclude) and MOB.alive(container)
+                and (avoidAll or MOB.modes[mobType] == "avoid") then
+                local position = MOB.pos(container)
+                if position then
+                    table.insert(list, { pos = position, r = CFG.avoidWalk })
+                end
             end
         end
     end
@@ -1369,10 +1398,6 @@ end
 
 -- Mob "Hindari" di jalur depan (sampai AVOID_LOOKAHEAD stud)? Hasil: posisi mob, arah jalur di situ
 function WALK.dangerAhead(walker, root, goal)
-    local radius = CFG.avoidWalk
-    if radius <= 0 then
-        return nil
-    end
     local dangers = WALK.dangerList(walker)
     if #dangers == 0 then
         return nil
@@ -1386,10 +1411,10 @@ function WALK.dangerAhead(walker, root, goal)
                 to = from + (to - from) * ((CFG.AVOID_LOOKAHEAD - travelled) / length)
             end
             for _, danger in ipairs(dangers) do
-                -- Tujuan sendiri dekat mob hindari = tidak bisa dihindari, biarkan
-                if AREA.flatDist(danger, goal) > radius
-                    and WALK.segmentDistance(danger, from, to) < radius then
-                    return danger, C.flatDir(from, to)
+                -- Tujuan sendiri di dalam radius bahaya = tidak bisa dihindari, biarkan
+                if AREA.flatDist(danger.pos, goal) > danger.r
+                    and WALK.segmentDistance(danger.pos, from, to) < danger.r then
+                    return danger.pos, C.flatDir(from, to), danger.r
                 end
             end
             travelled += length
@@ -1403,13 +1428,13 @@ function WALK.dangerAhead(walker, root, goal)
 end
 
 -- Titik putar: di samping mob (sisi yang menjauh), sedikit melewati mob
-function WALK.detourPoint(root, danger, direction)
+function WALK.detourPoint(root, danger, direction, radius)
     direction = direction or C.flatDir(root.Position, danger) or Vector3.new(0, 0, 1)
     local side = Vector3.new(-direction.Z, 0, direction.X)
     if side:Dot((root.Position - danger) * FLAT) < 0 then
         side = -side
     end
-    local distance = CFG.avoidWalk + CFG.AVOID_EXTRA
+    local distance = (radius or CFG.avoidWalk) + CFG.AVOID_EXTRA
     return danger + side * distance + direction * (distance * 0.5)
 end
 
@@ -1434,16 +1459,53 @@ function WALK.smoothMove(root, point)
     C.holdW(off <= CFG.CAM_STOP_ANGLE)
 end
 
+-- MODE MOVETO: suruh Humanoid jalan ke titik (dikirim ulang kalau titik berubah / tiap 1 dtk)
+function WALK.moveToPoint(walker, root, point)
+    local humanoid = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
+    if not humanoid then
+        return
+    end
+    if not walker.moveTarget or (walker.moveTarget - point).Magnitude > 1 or os.clock() >= (walker.nextMoveTo or 0) then
+        humanoid:MoveTo(point)
+        walker.moveTarget = point
+        walker.nextMoveTo = os.clock() + 1
+    end
+    C.holdW(true) -- penanda "sedang jalan"
+end
+
 -- 1 langkah jalan (dipanggil tiap frame)
 function WALK.step(walker, root, target, targetPosition)
-    -- Sedang memutari mob "Hindari"
+    -- Macet lama: STUCK_ALT_TIME detik tidak bergerak STUCK_ALT_MOVE stud walau sudah lompat /
+    -- hitung ulang jalur = coba JALUR ALTERNATIF: memutar lewat samping (kanan, berikutnya kiri),
+    -- lalu jalur dihitung ulang dari posisi baru.
+    local now = os.clock()
+    if not walker.progressPos or now - (walker.lastStepAt or 0) > 0.5 then
+        walker.progressPos, walker.progressAt = root.Position, now -- baru mulai jalan lagi
+    elseif (root.Position - walker.progressPos).Magnitude >= CFG.STUCK_ALT_MOVE then
+        walker.progressPos, walker.progressAt = root.Position, now
+    elseif now - walker.progressAt >= CFG.STUCK_ALT_TIME then
+        walker.altSide = -(walker.altSide or -1)
+        local goalDir = C.flatDir(root.Position, targetPosition) or Vector3.new(0, 0, 1)
+        local side = Vector3.new(-goalDir.Z, 0, goalDir.X) * walker.altSide
+        walker.detour = root.Position + side * CFG.STUCK_ALT_SIDE - goalDir * 3
+        walker.detourUntil = now + 5
+        walker.waypoints = nil
+        walker.progressPos, walker.progressAt = root.Position, now
+        print(string.format("[Auto Hunt V2] macet %d dtk, coba jalur alternatif lewat %s",
+            CFG.STUCK_ALT_TIME, walker.altSide > 0 and "kanan" or "kiri"))
+    end
+    walker.lastStepAt = now
+
+    -- Sedang memutari mob "Hindari" / zona terlarang
     if walker.detour then
         local d = ((walker.detour - root.Position) * FLAT).Magnitude
         if d < CFG.WAYPOINT_REACHED or os.clock() > walker.detourUntil then
             walker.detour = nil
             walker.waypoints = nil -- hitung jalur baru dari sini
         else
-            if CFG.SMOOTH_CAM then
+            if CFG.walkMoveTo then
+                WALK.moveToPoint(walker, root, walker.detour)
+            elseif CFG.SMOOTH_CAM then
                 WALK.smoothMove(root, walker.detour)
             else
                 C.turnIfNeeded(root, walker.detour, "putari mob hindari")
@@ -1463,7 +1525,9 @@ function WALK.step(walker, root, target, targetPosition)
             and ((walker.waypoints[walker.index].position - root.Position) * FLAT).Magnitude < CFG.WAYPOINT_REACHED do
             walker.index += 1
         end
-        if not CFG.SMOOTH_CAM then
+        walker.waypointStart = os.clock()
+        walker.moveTarget = nil
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
             C.aim(root, walker.waypoints[walker.index].position, "path baru")
         end
     end
@@ -1472,25 +1536,46 @@ function WALK.step(walker, root, target, targetPosition)
 
     local point = waypoints[walker.index]
     local flat = ((point.position - root.Position) * FLAT).Magnitude
-    if flat < CFG.WAYPOINT_REACHED and walker.index < #waypoints then
+    local reach = CFG.walkMoveTo and CFG.MOVETO_REACH or CFG.WAYPOINT_REACHED
+    if flat < reach and walker.index < #waypoints then
         walker.index += 1
+        walker.waypointStart = os.clock()
         point = waypoints[walker.index]
         if point.jump then
-            C.press(Enum.KeyCode.Space)
+            if CFG.walkMoveTo then
+                local humanoid = root.Parent:FindFirstChildOfClass("Humanoid")
+                if humanoid then
+                    humanoid.Jump = true
+                end
+            else
+                C.press(Enum.KeyCode.Space)
+            end
         end
-        if not CFG.SMOOTH_CAM then
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
             C.aim(root, point.position, "belok waypoint", true)
         end
+    end
+    -- MODE MOVETO anti-macet: 1 waypoint kelamaan = lompat + hitung ulang jalur
+    if CFG.walkMoveTo and walker.index < #waypoints
+        and os.clock() - (walker.waypointStart or os.clock()) > CFG.WAYPOINT_TIMEOUT then
+        local humanoid = root.Parent:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.Jump = true
+        end
+        walker.waypoints = nil
+        return
     end
 
     if os.clock() >= walker.nextCheck then
         walker.nextCheck = os.clock() + CFG.CHECK_GAP
         -- Ada mob "Hindari" di jalur depan: belok memutarinya
-        local danger, direction = WALK.dangerAhead(walker, root, targetPosition)
+        local danger, direction, dangerRadius = WALK.dangerAhead(walker, root, targetPosition)
         if danger then
-            walker.detour = WALK.detourPoint(root, danger, direction)
+            walker.detour = WALK.detourPoint(root, danger, direction, dangerRadius)
             walker.detourUntil = os.clock() + CFG.DETOUR_MAX
-            if CFG.SMOOTH_CAM then
+            if CFG.walkMoveTo then
+                WALK.moveToPoint(walker, root, walker.detour)
+            elseif CFG.SMOOTH_CAM then
                 WALK.smoothMove(root, walker.detour)
             else
                 C.aim(root, walker.detour, "putari mob hindari", true)
@@ -1498,7 +1583,7 @@ function WALK.step(walker, root, target, targetPosition)
             end
             return
         end
-        if not CFG.SMOOTH_CAM then
+        if not CFG.SMOOTH_CAM and not CFG.walkMoveTo then
             C.turnIfNeeded(root, point.position, "koreksi arah jalan")
         end
         -- Mob "Opsional" dekat jalur: tekan E sambil tetap jalan
@@ -1508,12 +1593,46 @@ function WALK.step(walker, root, target, targetPosition)
             ST.nextOptionalHit = os.clock() + CFG.attackGap
         end
     end
-    if CFG.SMOOTH_CAM then
+    if CFG.walkMoveTo then
+        -- MoveTo ke waypoint sekarang (kamera tidak disentuh)
+        WALK.moveToPoint(walker, root, point.position)
+    elseif CFG.SMOOTH_CAM then
         -- Kamera halus mengikuti jalur (titik 8 stud di depan sepanjang jalur), tiap frame
         WALK.smoothMove(root, WALK.lookAhead(walker, root))
     else
         C.holdW(true)
     end
+end
+
+-- Jalan ke posisi (dipakai juga dari script lain: getgenv().PathGoTo(posisi, jarakBerhenti)).
+-- Jalan walau auto hunt tidak START. Hasil: true = sampai, false = gagal / kelamaan
+function WALK.goTo(position, stopDistance, maxTime)
+    local walker = WALK.new()
+    local started = os.clock()
+    stopDistance = stopDistance or 4
+    while ST.alive and os.clock() - started < (maxTime or 60) do
+        local _, root = C.get()
+        if not root then
+            task.wait(0.5)
+        else
+            if AREA.flatDist(position, root.Position) <= stopDistance then
+                C.holdW(false)
+                return true
+            end
+            local ok = pcall(WALK.step, walker, root, "goTo", position)
+            if not ok then
+                C.holdW(false)
+                return false
+            end
+            task.wait()
+        end
+    end
+    C.holdW(false)
+    return false
+end
+do
+    local genv = (getgenv and getgenv()) or _G
+    genv.PathGoTo = WALK.goTo
 end
 
 -- Perjalanan jalan kaki ke titik (safe area / balik ke area), dengan deteksi nyangkut:
@@ -3395,6 +3514,13 @@ do
         CFG.avoidPlayerMobs = not CFG.avoidPlayerMobs
     end)
     UI.toggle(page, function()
+        return CFG.walkMoveTo and "JALAN: MOVETO PER WAYPOINT (kamera bebas)" or "JALAN: W + KAMERA",
+            CFG.walkMoveTo and UI.COL.purple or UI.COL.gray
+    end, function()
+        C.holdW(false) -- hentikan cara jalan lama sebelum ganti
+        CFG.walkMoveTo = not CFG.walkMoveTo
+    end)
+    UI.toggle(page, function()
         return "AUTO RESPAWN: " .. (CFG.autoRespawn and "ON" or "OFF"),
             CFG.autoRespawn and UI.COL.green or UI.COL.gray
     end, function()
@@ -4271,7 +4397,7 @@ local function setupFarm()
     -- LOCK KAMERA OFF: tahan W + kamera diarahkan saat belok (cara lama).
     local function stopMoving(humanoid, root)
         C.holdW(false)
-        if CFG.farmLockCam and humanoid and root then
+        if (CFG.farmLockCam or CFG.walkMoveTo) and humanoid and root then
             humanoid:MoveTo(root.Position)
         end
     end
@@ -4281,7 +4407,7 @@ local function setupFarm()
         if not root then
             return false
         end
-        local lockCam = CFG.farmLockCam
+        local lockCam = CFG.farmLockCam or CFG.walkMoveTo
         if not lockCam then
             C.aim(root, target, "farm jalan", true)
         end
