@@ -120,6 +120,10 @@ local CFG = {
     CAM_DEADZONE = 6,          -- kamera diam sampai arah meleset lebih dari ini (derajat), anti goyang
     CAM_SMOOTH = 4,
     CAM_IN_FIGHT = false,
+    CAM_GLANCE = true,         -- sesekali kamera berputar halus ke mob incaran (mode GERAK tanpa kamera & saat menyerang)
+    CAM_GLANCE_MIN = 3,        -- jeda acak antar lirikan: minimal (detik)
+    CAM_GLANCE_MAX = 6,        -- ... maksimal (detik)
+    CAM_GLANCE_TIME = 1.2,     -- lama satu lirikan (detik)
     FACE_MOB_BODY = true,      -- saat menyerang: putar BADAN menghadap mob (kamera tidak disentuh)
     FACE_MOB_ANGLE = 20,       -- (diputar kalau melenceng lebih dari ini, derajat)
     TARGET_SWITCH_GAIN = 5,    -- target baru dipilih hanya kalau lebih dekat sekian stud (anti bolak-balik)
@@ -161,6 +165,12 @@ local CFG = {
     respawnWait = 10,      -- tunggu setelah mati sebelum respawn (detik)
     respawnQWait = 2,      -- tunggu setelah respawn sebelum tekan Q / pegang senjata (detik)
     sprint = false,        -- LARI: tahan Shift selama berjalan
+    -- ===== GRAPHIC (disimpan per akun & ikut profil, dipasang otomatis saat script dijalankan) =====
+    gfxEffects = false,    -- matikan efek visual (partikel, trail, beam, bloom, blur, dll)
+    gfxShadows = false,    -- matikan bayangan
+    gfxPlain = false,      -- tekstur polos: material SmoothPlastic, warna abu-abu, tekstur/decal disembunyikan
+    gfx3dOff = false,      -- matikan render 3D (layar kosong, game & script tetap jalan)
+    gfxFps = 0,            -- batas FPS (0 = tidak dibatasi), butuh setfpscap dari executor
     walkMove = true,       -- JALAN: GERAK TANPA KAMERA (Humanoid:Move = jalur yang sama dengan tombol W)
     walkMoveTo = false,    -- JALAN: MoveTo per waypoint (kamera bebas). Dua-duanya false = W + kamera (bawaan)
     houndRemote = true,    -- HOUND: serangan (skill 3 + E) lewat remote Skill_Whirlwind
@@ -295,7 +305,7 @@ local SET = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
-        houndLvWhirlwind = { min = 1, max = 999 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -307,7 +317,8 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint" },
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -620,6 +631,24 @@ function C.steer(root, point)
     camera.CFrame = CFrame.lookAt(eye, focus)
     local realDiff = (math.atan2(want.X, want.Z) - current + math.pi) % (2 * math.pi) - math.pi
     return math.deg(math.abs(realDiff))
+end
+
+-- LIRIK: sesekali (jeda acak CAM_GLANCE_MIN..MAX) kamera berputar halus ke titik selama CAM_GLANCE_TIME.
+-- Dipanggil tiap frame; di luar jendela lirikan tidak melakukan apa-apa.
+C.nextGlance, C.glanceUntil = 0, 0
+function C.glance(root, point)
+    if not CFG.CAM_GLANCE or not point then
+        return
+    end
+    local now = os.clock()
+    if now >= C.nextGlance and now >= C.glanceUntil then
+        C.glanceUntil = now + CFG.CAM_GLANCE_TIME
+        C.nextGlance = now + CFG.CAM_GLANCE_TIME
+            + CFG.CAM_GLANCE_MIN + math.random() * math.max(0, CFG.CAM_GLANCE_MAX - CFG.CAM_GLANCE_MIN)
+    end
+    if now < C.glanceUntil then
+        C.steer(root, point)
+    end
 end
 
 -- Putar BADAN karakter menghadap titik (tanpa kamera), kalau melenceng > FACE_MOB_ANGLE
@@ -1712,6 +1741,10 @@ function WALK.step(walker, root, target, targetPosition)
     if CFG.walkMove then
         -- GERAK: arah ke titik 8 stud di depan sepanjang jalur (kamera tidak disentuh)
         WALK.movePoint(walker, root, WALK.lookAhead(walker, root))
+        -- Sesekali kamera melirik ke mob incaran yang sedang dituju
+        if typeof(target) == "Instance" and target.Parent and MOB.typeOf(target) then
+            C.glance(root, targetPosition)
+        end
     elseif CFG.walkMoveTo then
         -- MoveTo ke waypoint sekarang (kamera tidak disentuh)
         WALK.moveToPoint(walker, root, point.position)
@@ -2973,6 +3006,12 @@ function HUNT.once()
                     end
                 end
             end
+            if not CFG.CAM_IN_FIGHT then
+                local glancePosition = MOB.pos(target)
+                if glancePosition then
+                    C.glance(root, glancePosition) -- sesekali kamera melirik ke mob yang diserang
+                end
+            end
             local damageKey = warrior and CFG.WARRIOR_DAMAGE_KEY or CFG.HOUND_DAMAGE_KEY
             if CFG.BUFF_ENABLED and os.clock() >= ST.nextBuff then
                 -- Cadangan: pertarungan lama sampai jatah skill 2 tiba lagi
@@ -3188,6 +3227,7 @@ local UI = {
     APPS = {
         { key = "hunt", label = "AUTO HUNT" },
         { key = "farm", label = "AUTO FARM" },
+        { key = "graphic", label = "GRAPHIC" },
     },
     currentApp = "hunt", buildApp = "hunt",
     sidebars = {}, appButtons = {}, pageApp = {}, appFirstTab = {}, appLastTab = {},
@@ -4300,6 +4340,9 @@ end
 
 -- Setelah profil dimuat: semua tampilan disamakan dengan nilai baru
 function PROFILE.onApplied()
+    if C.gfxApply then
+        C.gfxApply() -- pengaturan GRAPHIC dari profil langsung dipasang
+    end
     for key, box in pairs(SET.boxes) do
         box.Text = tostring(CFG[key])
     end
@@ -5237,6 +5280,249 @@ end
 setupFarm()
 
 -- ==========================================================
+-- GRAPHIC: bikin game lebih ringan (hanya di layarmu, tidak memengaruhi gameplay)
+-- ==========================================================
+-- EFEK     : ParticleEmitter / Trail / Beam / Smoke / Fire / Sparkles + efek Lighting & kamera
+--            (Bloom, Blur, ColorCorrection, SunRays, DepthOfField) dimatikan, Atmosphere ditipiskan
+-- BAYANGAN : Lighting.GlobalShadows
+-- POLOS    : semua part jadi SmoothPlastic abu-abu, TextureID mesh dikosongkan, Decal/Texture disembunyikan,
+--            SurfaceAppearance dilepas. Nilai asli disimpan, jadi bisa dikembalikan saat dimatikan.
+-- RENDER 3D: RunService:Set3dRenderingEnabled
+-- Objek yang muncul belakangan (streaming / efek skill) ikut diproses. Dicicil supaya tidak lag.
+local function setupGraphic()
+    local Lighting = game:GetService("Lighting")
+    local RunService = game:GetService("RunService")
+    local GRAY = Color3.fromRGB(150, 150, 150)
+    local CHUNK = 400 -- objek per frame saat memproses banyak sekaligus
+    local EFFECT_CLASSES = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles" }
+    local POST_CLASSES = { "BloomEffect", "BlurEffect", "ColorCorrectionEffect", "SunRaysEffect", "DepthOfFieldEffect" }
+    local saved = {
+        effects = setmetatable({}, { __mode = "k" }),
+        parts = setmetatable({}, { __mode = "k" }),
+        decals = setmetatable({}, { __mode = "k" }),
+        surfaces = {}, atmosphere = nil, shadows = nil,
+    }
+    local GFX = { busy = {} }
+
+    local function isClass(object, list)
+        for _, className in ipairs(list) do
+            if object:IsA(className) then
+                return true
+            end
+        end
+        return false
+    end
+    -- Tampilan milik script ini (lingkaran area, penanda) tidak diubah
+    local function ours(object)
+        local camera = workspace.CurrentCamera
+        return (camera and object:IsDescendantOf(camera)) or object:IsDescendantOf(gui)
+    end
+
+    -- ---------- EFEK ----------
+    local function effectOne(object, off)
+        if isClass(object, EFFECT_CLASSES) or isClass(object, POST_CLASSES) then
+            if off then
+                if saved.effects[object] == nil then
+                    saved.effects[object] = object.Enabled
+                end
+                object.Enabled = false
+            elseif saved.effects[object] ~= nil then
+                object.Enabled = saved.effects[object]
+                saved.effects[object] = nil
+            end
+        end
+    end
+
+    -- ---------- POLOS ----------
+    local function plainOne(object, on)
+        if ours(object) then
+            return
+        end
+        if object:IsA("BasePart") then
+            if on then
+                if not saved.parts[object] then
+                    saved.parts[object] = {
+                        material = object.Material, color = object.Color,
+                        texture = object:IsA("MeshPart") and object.TextureID or nil,
+                    }
+                end
+                object.Material = Enum.Material.SmoothPlastic
+                object.Color = GRAY
+                if object:IsA("MeshPart") then
+                    pcall(function()
+                        object.TextureID = ""
+                    end)
+                end
+            else
+                local data = saved.parts[object]
+                if data then
+                    object.Material = data.material
+                    object.Color = data.color
+                    if data.texture then
+                        pcall(function()
+                            object.TextureID = data.texture
+                        end)
+                    end
+                    saved.parts[object] = nil
+                end
+            end
+        elseif object:IsA("Decal") then -- termasuk Texture
+            if on then
+                if saved.decals[object] == nil then
+                    saved.decals[object] = object.Transparency
+                end
+                object.Transparency = 1
+            elseif saved.decals[object] ~= nil then
+                object.Transparency = saved.decals[object]
+                saved.decals[object] = nil
+            end
+        elseif object:IsA("SurfaceAppearance") and on then
+            table.insert(saved.surfaces, { object = object, parent = object.Parent })
+            object.Parent = nil
+        end
+    end
+
+    -- Proses semua objek di dalam root, dicicil per CHUNK (dibatalkan kalau toggle diganti lagi)
+    local function processAll(key, root, fn, value)
+        GFX.busy[key] = (GFX.busy[key] or 0) + 1
+        local token = GFX.busy[key]
+        task.spawn(function()
+            local list = root:GetDescendants()
+            for index, object in ipairs(list) do
+                if GFX.busy[key] ~= token or not ST.alive then
+                    return
+                end
+                pcall(fn, object, value)
+                if index % CHUNK == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+
+    function GFX.applyEffects()
+        local off = CFG.gfxEffects
+        processAll("effects", workspace, effectOne, off)
+        for _, object in ipairs(Lighting:GetChildren()) do
+            pcall(effectOne, object, off)
+            if object:IsA("Atmosphere") then
+                if off then
+                    saved.atmosphere = saved.atmosphere or { object = object, density = object.Density, haze = object.Haze }
+                    object.Density, object.Haze = 0, 0
+                elseif saved.atmosphere and saved.atmosphere.object == object then
+                    object.Density, object.Haze = saved.atmosphere.density, saved.atmosphere.haze
+                    saved.atmosphere = nil
+                end
+            end
+        end
+    end
+    function GFX.applyShadows()
+        if CFG.gfxShadows then
+            if saved.shadows == nil then
+                saved.shadows = Lighting.GlobalShadows
+            end
+            Lighting.GlobalShadows = false
+        elseif saved.shadows ~= nil then
+            Lighting.GlobalShadows = saved.shadows
+            saved.shadows = nil
+        end
+    end
+    function GFX.applyPlain()
+        processAll("plain", workspace, plainOne, CFG.gfxPlain)
+        if not CFG.gfxPlain then
+            for _, entry in ipairs(saved.surfaces) do
+                if entry.parent and entry.parent.Parent then
+                    entry.object.Parent = entry.parent
+                end
+            end
+            saved.surfaces = {}
+        end
+    end
+    function GFX.apply3d()
+        pcall(function()
+            RunService:Set3dRenderingEnabled(not CFG.gfx3dOff)
+        end)
+    end
+    function GFX.applyFps()
+        if setfpscap then
+            pcall(setfpscap, CFG.gfxFps > 0 and CFG.gfxFps or 0)
+        end
+    end
+    function GFX.applyAll()
+        GFX.applyEffects()
+        GFX.applyShadows()
+        GFX.applyPlain()
+        GFX.apply3d()
+        GFX.applyFps()
+    end
+
+    -- Objek baru ikut diproses kalau toggle ON
+    UI.connect(workspace.DescendantAdded, function(object)
+        if CFG.gfxEffects then
+            pcall(effectOne, object, true)
+        end
+        if CFG.gfxPlain then
+            task.defer(function()
+                pcall(plainOne, object, true)
+            end)
+        end
+    end)
+    UI.connect(Lighting.ChildAdded, function(object)
+        if CFG.gfxEffects then
+            pcall(effectOne, object, true)
+        end
+    end)
+
+    -- ---------- MENU GRAPHIC ----------
+    UI.buildApp = "graphic"
+    local page = UI.page("GRAFIK", 1)
+    UI.section(page, "BIKIN LEBIH RINGAN")
+    UI.note(page, "Hanya mengubah tampilan di layarmu, tidak memengaruhi gameplay. Pilihan disimpan per akun "
+        .. "& dipasang otomatis saat script dijalankan.", 44)
+    UI.toggle(page, function()
+        return "MATIKAN EFEK VISUAL: " .. (CFG.gfxEffects and "ON" or "OFF"), CFG.gfxEffects and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxEffects = not CFG.gfxEffects
+        GFX.applyEffects()
+    end)
+    UI.toggle(page, function()
+        return "MATIKAN BAYANGAN: " .. (CFG.gfxShadows and "ON" or "OFF"), CFG.gfxShadows and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxShadows = not CFG.gfxShadows
+        GFX.applyShadows()
+    end)
+    UI.toggle(page, function()
+        return "TEKSTUR POLOS (abu-abu): " .. (CFG.gfxPlain and "ON" or "OFF"), CFG.gfxPlain and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxPlain = not CFG.gfxPlain
+        GFX.applyPlain()
+    end)
+    UI.toggle(page, function()
+        return "MATIKAN RENDER 3D (layar kosong): " .. (CFG.gfx3dOff and "ON" or "OFF"),
+            CFG.gfx3dOff and UI.COL.orange or UI.COL.gray
+    end, function()
+        CFG.gfx3dOff = not CFG.gfx3dOff
+        GFX.apply3d()
+    end)
+    UI.field(page, "gfxFps", "Batas FPS (0 = tidak dibatasi)")
+    UI.button(page, "PASANG BATAS FPS", UI.COL.blue, function()
+        if setfpscap then
+            GFX.applyFps()
+            setStatus(CFG.gfxFps > 0 and ("FPS dibatasi " .. CFG.gfxFps) or "Batas FPS dilepas")
+        else
+            setStatus("Executor ini tidak punya setfpscap")
+        end
+    end, 28)
+    UI.note(page, "Paling terasa: RENDER 3D OFF + batas FPS 15-30 (banyak akun / AFK). Tekstur polos & efek "
+        .. "berguna kalau layar masih mau dilihat. Toggle dimatikan = tampilan dikembalikan seperti semula.", 58)
+    UI.buildApp = "hunt"
+
+    C.gfxApply = GFX.applyAll -- dipakai saat profil dimuat
+    GFX.applyAll()
+end
+setupGraphic()
+
+-- ==========================================================
 -- START / STOP / MINIMIZE
 -- ==========================================================
 function UI.onFieldChanged(key, old, value)
@@ -5404,7 +5690,7 @@ _G.StopAutoHuntV2 = HUNT.exit
 
 -- START di window = fitur yang sedang dibuka di menu atas
 UI.connect(UI.startButton.Activated, function()
-    HUNT.toggleApp(UI.currentApp)
+    HUNT.toggleApp(UI.currentApp == "farm" and "farm" or "hunt") -- menu GRAPHIC: START = AUTO HUNT
 end)
 -- STOP di window kecil = hentikan apa pun yang jalan
 UI.connect(UI.miniStop.Activated, function()
@@ -5455,7 +5741,7 @@ task.spawn(function()
                 detail = detail .. "\n! " .. ST.playerWarn
             end
             UI.detailLabel.Text = detail
-            local runningHere = ST.active and ST.app == UI.currentApp
+            local runningHere = ST.active and ST.app == (UI.currentApp == "farm" and "farm" or "hunt")
             local appName = UI.currentApp == "farm" and "FARM" or "HUNT"
             UI.startButton.Text = (runningHere and "STOP\n" or "START\n") .. appName
             UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
