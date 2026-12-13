@@ -231,7 +231,10 @@ local CFG = {
     prodFirstSlot = 1,       -- PRODUKSI: nomor slot pertama
     prodSlots = 4,           -- PRODUKSI: jumlah slot
     prodGap = 1,             -- PRODUKSI: jeda antar slot (detik)
-    prodEvery = 20,          -- PRODUKSI: jeda antar putaran (menit) = lama 1x produksi     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
+    prodEvery = 20,          -- PRODUKSI: jeda antar putaran (menit) = lama 1x produksi
+    prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
+    prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
+    prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
     farmAutoCollect = false, -- TERNAK: ambil hasil hewan otomatis
     farmCollectEvery = 30,   -- TERNAK: jeda antar putaran collect (detik)
     farmCollectGap = 0.3,    -- TERNAK: jeda antar hewan (detik)
@@ -323,14 +326,14 @@ local SET = {
         farmCollectEvery = { min = 3 }, farmCollectGap = { min = 0.1 },
         farmToolSlot = { min = 0, max = 99 }, farmLiveSlot = { min = 0, max = 99 },
         prodFirstSlot = { min = 0, max = 99 }, prodSlots = { min = 1, max = 20 }, prodGap = { min = 0.2 },
-        prodEvery = { min = 1 },
+        prodEvery = { min = 1 }, prodCollectEvery = { min = 5 },
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim",
-        "prodAuto", "prodMachineId", "prodRecipe" },
+        "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
     local rule = SET.FIELDS[key]
@@ -5159,7 +5162,64 @@ local function setupFarm()
     FARM.prodRounds = 0
     FARM.prodNext = nil
     FARM.prodStatus = "Isi ID mesin & resep, lalu PRODUKSI SEKARANG / nyalakan AUTO"
-    local producing = false
+    local producing, collectingProd = false, false
+    FARM.prodCollects = 0
+    FARM.prodCollectNext = nil
+    FARM.prodCollectStatus = ""
+    local function processingRemote(name)
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local processing = remotes and remotes:FindFirstChild("Processing")
+        return processing and processing:FindFirstChild(name)
+    end
+    local function prodSlots()
+        local first = math.floor(CFG.prodFirstSlot)
+        return first, first + math.floor(CFG.prodSlots) - 1
+    end
+    local function collectSlot(remote, machine, slot)
+        local ok, err = pcall(function()
+            remote:FireServer(machine, slot)
+        end)
+        if not ok then
+            print("[Auto Farm] collect produksi slot " .. slot .. " gagal: " .. tostring(err))
+        end
+        return ok
+    end
+
+    -- Ambil hasil semua slot: Processing.RequestCollect(idMesin, slot), jeda prodGap antar slot
+    function FARM.collectProduction()
+        if collectingProd or producing then
+            return
+        end
+        local collectRemote = processingRemote("RequestCollect")
+        if not collectRemote then
+            FARM.prodCollectStatus = "Remote Processing.RequestCollect tidak ditemukan"
+            return
+        end
+        local machine = tostring(CFG.prodMachineId):match("^%s*(.-)%s*$")
+        if machine == "" then
+            FARM.prodCollectStatus = "ID mesin kosong"
+            return
+        end
+        collectingProd = true
+        local first, last = prodSlots()
+        local sent = 0
+        for slot = first, last do
+            if not ST.alive then
+                break
+            end
+            if collectSlot(collectRemote, machine, slot) then
+                sent += 1
+            end
+            FARM.prodCollectStatus = string.format("Collect slot %d/%d...", slot - first + 1, last - first + 1)
+            if slot < last then
+                task.wait(CFG.prodGap)
+            end
+        end
+        collectingProd = false
+        FARM.prodCollects += 1
+        FARM.prodCollectStatus = string.format("Collect #%d: %d slot | %s", FARM.prodCollects, sent, os.date("%H:%M:%S"))
+    end
+
     function FARM.produce()
         if producing then
             return
@@ -5170,6 +5230,10 @@ local function setupFarm()
         if not startRemote then
             FARM.prodStatus = "Remote Processing.RequestStart tidak ditemukan"
             return
+        end
+        local collectRemote = CFG.prodCollectFirst and processingRemote("RequestCollect")
+        while collectingProd do
+            task.wait(0.2) -- tunggu auto collect selesai dulu
         end
         local machine = tostring(CFG.prodMachineId):match("^%s*(.-)%s*$")
         local recipe = tostring(CFG.prodRecipe):match("^%s*(.-)%s*$")
@@ -5184,6 +5248,11 @@ local function setupFarm()
         for slot = first, last do
             if not ST.alive then
                 break
+            end
+            if collectRemote then
+                -- Ambil hasil lama dulu supaya slot kosong
+                collectSlot(collectRemote, machine, slot)
+                task.wait(CFG.prodGap)
             end
             local ok, err = pcall(function()
                 startRemote:FireServer(machine, slot, recipe)
@@ -5222,6 +5291,24 @@ local function setupFarm()
         end
     end)
 
+    -- AUTO COLLECT PRODUKSI: langsung saat dinyalakan, lalu tiap prodCollectEvery detik
+    task.spawn(function()
+        while ST.alive do
+            if CFG.prodAutoCollect then
+                if not FARM.prodCollectNext then
+                    FARM.prodCollectNext = os.clock()
+                end
+                if os.clock() >= FARM.prodCollectNext then
+                    FARM.prodCollectNext = os.clock() + CFG.prodCollectEvery
+                    pcall(FARM.collectProduction)
+                end
+            else
+                FARM.prodCollectNext = nil
+            end
+            task.wait(1)
+        end
+    end)
+
     page = UI.page("PRODUKSI", 5)
     UI.section(page, "AUTO PRODUKSI")
     UI.note(page, "Kirim RequestStart(ID mesin, slot, resep) ke tiap slot. Jalan sendiri tanpa START, bisa bareng hunt / panen.", 30)
@@ -5253,7 +5340,27 @@ local function setupFarm()
     end, function()
         CFG.prodAuto = not CFG.prodAuto
     end)
+    UI.toggle(page, function()
+        return "COLLECT DULU SEBELUM PRODUKSI: " .. (CFG.prodCollectFirst and "ON" or "OFF"),
+            CFG.prodCollectFirst and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.prodCollectFirst = not CFG.prodCollectFirst
+    end)
     FARM.prodInfo = UI.info(page, 44)
+
+    UI.section(page, "AUTO COLLECT PRODUKSI")
+    UI.note(page, "Processing.RequestCollect(ID mesin, slot) ke semua slot di atas, jeda antar slot sama.", 30)
+    UI.field(page, "prodCollectEvery", "Collect tiap (dtk)")
+    UI.button(page, "COLLECT SEKARANG", UI.COL.blue, function()
+        task.spawn(FARM.collectProduction)
+    end)
+    UI.toggle(page, function()
+        return "AUTO COLLECT PRODUKSI: " .. (CFG.prodAutoCollect and "ON" or "OFF"),
+            CFG.prodAutoCollect and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.prodAutoCollect = not CFG.prodAutoCollect
+    end)
+    FARM.prodCollectInfo = UI.info(page, 40)
 
     -- Status produksi (dengan hitung mundur) 2x per detik saat tab PRODUKSI terbuka
     task.spawn(function()
@@ -5265,6 +5372,14 @@ local function setupFarm()
                     text = text .. string.format("\nPutaran berikutnya: %02d:%02d", math.floor(left / 60), math.floor(left % 60))
                 end
                 FARM.prodInfo.Text = text
+                local collectText = FARM.prodCollectStatus or ""
+                if CFG.prodAutoCollect and FARM.prodCollectNext and not collectingProd then
+                    collectText = collectText .. string.format("\nCollect berikutnya: %d dtk",
+                        math.max(0, math.ceil(FARM.prodCollectNext - os.clock())))
+                end
+                if FARM.prodCollectInfo then
+                    FARM.prodCollectInfo.Text = collectText
+                end
             end
             task.wait(0.5)
         end
