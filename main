@@ -172,6 +172,7 @@ local CFG = {
     gfx3dOff = false,      -- matikan render 3D (layar kosong, game & script tetap jalan)
     gfxTerrain = false,    -- terrain polos: warna material abu-abu, air datar, rumput dekorasi mati
     gfxNoAnim = false,     -- hentikan animasi mob & pemain lain (karakter sendiri TIDAK)
+    gfxHidePets = false,   -- sembunyikan semua pet di workspace.Pets (ringan + tidak menghalangi jalan)
     gfxFps = 0,            -- batas FPS (0 = tidak dibatasi), butuh setfpscap dari executor
     walkMove = true,       -- JALAN: GERAK TANPA KAMERA (Humanoid:Move = jalur yang sama dengan tombol W)
     walkMoveTo = false,    -- JALAN: MoveTo per waypoint (kamera bebas). Dua-duanya false = W + kamera (bawaan)
@@ -332,7 +333,7 @@ local SET = {
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
-        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim",
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -5547,7 +5548,7 @@ local function setupGraphic()
         effects = setmetatable({}, { __mode = "k" }),
         parts = setmetatable({}, { __mode = "k" }),
         decals = setmetatable({}, { __mode = "k" }),
-        surfaces = {}, atmosphere = nil, shadows = nil, terrain = nil,
+        surfaces = {}, atmosphere = nil, shadows = nil, terrain = nil, pets = {},
     }
     local GFX = { busy = {} }
 
@@ -5780,7 +5781,58 @@ local function setupGraphic()
         processAll("anim", workspace, animOne)
     end
 
+    -- ---------- PET ----------
+    -- Pet dilepas dari dunia (Parent = nil) HANYA di layarmu: tidak digambar & tidak bisa ditabrak.
+    -- Disimpan supaya bisa dikembalikan saat toggle dimatikan.
+    local function hidePet(pet, folder)
+        table.insert(saved.pets, { object = pet, parent = folder })
+        pet.Parent = nil
+    end
+    function GFX.applyPets()
+        local folder = workspace:FindFirstChild("Pets")
+        if CFG.gfxHidePets then
+            if folder then
+                for _, pet in ipairs(folder:GetChildren()) do
+                    pcall(hidePet, pet, folder)
+                end
+            end
+        else
+            for _, entry in ipairs(saved.pets) do
+                if entry.parent and entry.parent.Parent then
+                    pcall(function()
+                        entry.object.Parent = entry.parent
+                    end)
+                end
+            end
+            saved.pets = {}
+        end
+    end
+    -- Pet baru / folder Pets yang baru muncul
+    local function watchPets(folder)
+        UI.connect(folder.ChildAdded, function(pet)
+            if CFG.gfxHidePets then
+                task.defer(function()
+                    if pet.Parent == folder then
+                        pcall(hidePet, pet, folder)
+                    end
+                end)
+            end
+        end)
+    end
+    if workspace:FindFirstChild("Pets") then
+        watchPets(workspace.Pets)
+    end
+    UI.connect(workspace.ChildAdded, function(child)
+        if child.Name == "Pets" then
+            watchPets(child)
+            if CFG.gfxHidePets then
+                task.defer(GFX.applyPets)
+            end
+        end
+    end)
+
     function GFX.applyAll()
+        GFX.applyPets()
         GFX.applyEffects()
         GFX.applyShadows()
         GFX.applyPlain()
@@ -5849,6 +5901,13 @@ local function setupGraphic()
     end, function()
         CFG.gfxNoAnim = not CFG.gfxNoAnim
         GFX.applyAnim()
+    end)
+    UI.toggle(page, function()
+        return "SEMBUNYIKAN PET (workspace.Pets): " .. (CFG.gfxHidePets and "ON" or "OFF"),
+            CFG.gfxHidePets and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxHidePets = not CFG.gfxHidePets
+        GFX.applyPets()
     end)
     UI.toggle(page, function()
         return "MATIKAN RENDER 3D (layar kosong): " .. (CFG.gfx3dOff and "ON" or "OFF"),
