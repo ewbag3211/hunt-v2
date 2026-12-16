@@ -172,8 +172,6 @@ local CFG = {
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
     treeNearDist = 20,     -- ENCHANT: baris pohon berlatar kuning kalau kamu sedekat ini
-    treeShowFav = true,    -- ENCHANT: bintang di atas pohon favorit
-    treeFavOnly = false,   -- ENCHANT: daftar hanya menampilkan favorit
     gfxEffects = false,    -- matikan efek visual (partikel, trail, beam, bloom, blur, dll)
     gfxShadows = false,    -- matikan bayangan
     gfxPlain = false,      -- tekstur polos: material SmoothPlastic, warna abu-abu, tekstur/decal disembunyikan
@@ -344,7 +342,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather",
-        "treeLock", "treeShowFav", "treeFavOnly",
+        "treeLock",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -6120,29 +6118,10 @@ end
 setupGraphic()
 
 -- ==========================================================
--- AUTO TREE: CLICKER (tekan F berulang) + ENCHANT TREE DETECTOR (scan, favorit, copy list)
+-- AUTO TREE: CLICKER (tekan F berulang) + ENCHANT TREE (daftar posisi tetap, TP, cek pemain)
 -- ==========================================================
 local function setupTree()
-    local HttpService = game:GetService("HttpService")
-    local TREE_FOLDER_PATH = { "Maps", "Vegetation", "Trees" }
-    local TREE_PREFIX = "EnchantedTree"
-    local FAV_FILE = "auto_tree_favorites.json"
     local CLICK_GAP = 0.1 -- jeda antar tekan F dalam satu putaran
-    local trees = {}      -- { model, position, key, name }
-    local favorites = {}  -- [key "x,y,z"] = true
-    local marks = {}      -- penanda bintang di dunia
-
-    for key in pairs(FILE.load(FAV_FILE) or {}) do
-        favorites[tostring(key)] = true
-    end
-    local function saveFavorites()
-        FILE.save(FAV_FILE, favorites)
-    end
-    -- Kunci pohon = posisi dibulatkan (nama pohon sering sama semua)
-    local function treeKey(position)
-        return string.format("%d,%d,%d", math.floor(position.X + 0.5), math.floor(position.Y + 0.5),
-            math.floor(position.Z + 0.5))
-    end
 
     -- ==========================================================
     -- CLICKER: tekan F [jumlah] kali, tunggu [delay] detik, ulang sampai STOP
@@ -6243,177 +6222,45 @@ local function setupTree()
     end
 
     -- ==========================================================
-    -- ENCHANT TREE DETECTOR (cara scan sama dengan enchant_tree_simple.lua)
+    -- ENCHANT TREE: daftar posisi tetap (tidak perlu scan)
     -- ==========================================================
-    local function treeFolder()
-        local current = workspace
-        for _, name in ipairs(TREE_FOLDER_PATH) do
-            current = current and current:FindFirstChild(name)
-        end
-        return current
+    local FIXED_TREES = {
+        Vector3.new(520.9, 122.2, -906.8),
+        Vector3.new(452.1, 123.3, -914.2),
+        Vector3.new(418.8, 124.7, -919.5),
+        Vector3.new(399.1, 148.9, -975.8),
+        Vector3.new(367.7, 167.6, -1005.5),
+        Vector3.new(330.4, 154.7, -973.3),
+    }
+    local trees = {}
+    for index, position in ipairs(FIXED_TREES) do
+        trees[index] = { name = "Tree - " .. index, position = position }
     end
-    -- Posisi pohon: Model = pivot | Part = posisinya | Folder = batang (..Trunk..) / part pertama
-    local function treePosition(model)
-        if model:IsA("Model") then
-            return model:GetPivot().Position
-        elseif model:IsA("BasePart") then
-            return model.Position
-        end
-        for _, child in ipairs(model:GetDescendants()) do
-            if child.Name:find("Trunk", 1, true) then
-                if child:IsA("Model") then
-                    return child:GetPivot().Position
-                elseif child:IsA("BasePart") then
-                    return child.Position
-                end
-            end
-        end
-        local part = model:FindFirstChildWhichIsA("BasePart", true)
-        return part and part.Position or nil
-    end
-    local function isTree(object)
-        return object.Name:sub(1, #TREE_PREFIX) == TREE_PREFIX and not object.Name:find("_Trunk", 1, true)
-    end
-    -- Pemain lain dekat pohon (dalam treePlayerRadius) = TERISI
-    local function playerNear(position)
+
+    -- Pemain lain dalam treePlayerRadius dari posisi -> daftar nama (terdekat dulu)
+    local function peopleNear(position)
+        local found = {}
         for _, other in ipairs(Players:GetPlayers()) do
             local character = other ~= player and other.Character
             local otherRoot = character and character:FindFirstChild("HumanoidRootPart")
-            if otherRoot and (otherRoot.Position - position).Magnitude <= CFG.treePlayerRadius then
-                return other
-            end
-        end
-        return nil
-    end
-
-    -- Penanda bintang di atas pohon favorit (hanya di layarmu)
-    local function clearMarks()
-        for _, mark in ipairs(marks) do
-            mark:Destroy()
-        end
-        marks = {}
-    end
-    function TREE.drawMarks()
-        clearMarks()
-        if not CFG.treeShowFav then
-            return
-        end
-        for _, tree in ipairs(trees) do
-            if favorites[tree.key] and tree.model.Parent then
-                local part = tree.model:IsA("BasePart") and tree.model or tree.model:FindFirstChildWhichIsA("BasePart", true)
-                if part then
-                    local billboard = Instance.new("BillboardGui")
-                    billboard.Size = UDim2.new(0, 120, 0, 34)
-                    billboard.StudsOffsetWorldSpace = (tree.position - part.Position) + Vector3.new(0, 12, 0)
-                    billboard.AlwaysOnTop = true
-                    billboard.Adornee = part
-                    billboard.Parent = gui
-                    local label = Instance.new("TextLabel")
-                    label.Size = UDim2.new(1, 0, 1, 0)
-                    label.BackgroundTransparency = 1
-                    label.Text = "★ " .. tree.name
-                    label.TextColor3 = Color3.fromRGB(255, 215, 60)
-                    label.TextStrokeTransparency = 0
-                    label.Font = Enum.Font.GothamBold
-                    label.TextSize = 15
-                    label.Parent = billboard
-                    table.insert(marks, billboard)
+            if otherRoot then
+                local distance = (otherRoot.Position - position).Magnitude
+                if distance <= CFG.treePlayerRadius then
+                    table.insert(found, { name = other.Name, distance = distance })
                 end
             end
         end
+        table.sort(found, function(a, b)
+            return a.distance < b.distance
+        end)
+        return found
     end
-
-    function TREE.scan()
-        trees = {}
-        local seen = {}
-        local function add(object)
-            local position = treePosition(object)
-            if position then
-                local key = treeKey(position)
-                if not seen[key] then
-                    seen[key] = true
-                    table.insert(trees, { model = object, position = position, key = key })
-                end
-            end
-        end
-        local folder = treeFolder()
-        for _, object in ipairs(folder and folder:GetChildren() or {}) do
-            if isTree(object) then
-                add(object)
-            end
-        end
-        if #trees == 0 then
-            -- Cadangan: seluruh workspace (ambil yang paling luar)
-            for _, object in ipairs(workspace:GetDescendants()) do
-                if isTree(object) then
-                    local parent, nested = object.Parent, false
-                    while parent and parent ~= workspace do
-                        if isTree(parent) then
-                            nested = true
-                            break
-                        end
-                        parent = parent.Parent
-                    end
-                    if not nested then
-                        add(object)
-                    end
-                end
-            end
-        end
-        local _, root = C.get()
-        if root then
-            table.sort(trees, function(a, b)
-                return (a.position - root.Position).Magnitude < (b.position - root.Position).Magnitude
-            end)
-        end
-        local favCount = 0
-        for index, tree in ipairs(trees) do
-            tree.name = "Tree " .. index
-            if favorites[tree.key] then
-                favCount += 1
-            end
-        end
-        print(string.format("[Auto Tree] scan: %d enchant tree, %d favorit", #trees, favCount))
-        setStatus(string.format("Scan: %d enchant tree (%d favorit)", #trees, favCount))
-        TREE.drawMarks()
-        TREE.refresh()
-    end
-
-    -- Daftar untuk dicopy (format tabel Lua, siap ditempel ke script lain)
-    function TREE.copyList(onlyFavorites)
-        local lines = {}
-        local count = 0
-        for _, tree in ipairs(trees) do
-            if not onlyFavorites or favorites[tree.key] then
-                count += 1
-                table.insert(lines, string.format('    { name = "%s", x = %.1f, y = %.1f, z = %.1f },',
-                    onlyFavorites and ("Fav " .. count) or tree.name, tree.position.X, tree.position.Y, tree.position.Z))
-            end
-        end
-        -- Favorit yang tidak terlihat di scan sekarang (jauh / belum dimuat) tetap ikut dari file
-        if onlyFavorites then
-            local listed = {}
-            for _, tree in ipairs(trees) do
-                listed[tree.key] = true
-            end
-            for key in pairs(favorites) do
-                if not listed[key] then
-                    local x, y, z = key:match("^(-?%d+),(-?%d+),(-?%d+)$")
-                    if x then
-                        count += 1
-                        table.insert(lines, string.format('    { name = "Fav %d", x = %s, y = %s, z = %s }, -- dari file',
-                            count, x, y, z))
-                    end
-                end
-            end
-        end
-        local text = string.format("-- Enchant tree %s (%d pohon)\nlocal FIXED_TREES = {\n%s\n}",
-            onlyFavorites and "favorit" or "semua", count, table.concat(lines, "\n"))
-        print(text)
+    local function copyText(text, message)
+        print("[Auto Tree] " .. message .. " = " .. text)
         pcall(function()
             setclipboard(text)
         end)
-        setStatus(string.format("%d pohon disalin (%s), juga di F9", count, onlyFavorites and "favorit" or "semua"))
+        setStatus(message .. " disalin: " .. text)
     end
 
     -- ==========================================================
@@ -6439,61 +6286,33 @@ local function setupTree()
 
     -- ENCHANT
     page = UI.page("ENCHANT", 2)
-    UI.section(page, "ENCHANT TREE DETECTOR")
+    UI.section(page, "ENCHANT TREE (" .. #trees .. " posisi)")
     UI.field(page, "treePlayerRadius", "TERISI kalau ada pemain dalam (stud)")
     UI.field(page, "treeNearDist", "Latar KUNING kalau aku dalam (stud)")
-    local scanRow = UI.buttonRow(page, {
-        { "SCAN TREE", UI.COL.green, function()
-            TREE.scan()
-        end },
-        { CFG.treeFavOnly and "TAMPIL: FAVORIT" or "TAMPIL: SEMUA", UI.COL.gray, nil },
-    })
-    TREE.filterButton = scanRow[2]
-    UI.toggle(page, function()
-        return "BINTANG DI ATAS POHON FAVORIT: " .. (CFG.treeShowFav and "ON" or "OFF"),
-            CFG.treeShowFav and UI.COL.orange or UI.COL.gray
-    end, function()
-        CFG.treeShowFav = not CFG.treeShowFav
-        TREE.drawMarks()
-    end)
     UI.buttonRow(page, {
-        { "COPY FAVORIT", UI.COL.purple, function()
-            TREE.copyList(true)
+        { "REFRESH PEOPLE", UI.COL.blue, function()
+            TREE.refresh()
+            local busy = 0
+            for _, tree in ipairs(trees) do
+                if #peopleNear(tree.position) > 0 then
+                    busy += 1
+                end
+            end
+            setStatus(string.format("People: %d pohon TERISI, %d KOSONG", busy, #trees - busy))
         end },
-        { "COPY SEMUA", UI.COL.blue, function()
-            TREE.copyList(false)
+        { "COPY POSISI AKU", UI.COL.green, function()
+            local _, root = C.get()
+            if not root then
+                setStatus("Karakter belum ada")
+                return
+            end
+            local position = root.Position
+            copyText(string.format("%.1f, %.1f, %.1f", position.X, position.Y, position.Z), "Posisi aku")
         end },
     })
-    -- Posisi karakter sekarang (untuk mencatat titik tertentu)
-    UI.button(page, "COPY POSISI AKU", UI.COL.green, function()
-        local _, root = C.get()
-        if not root then
-            setStatus("Karakter belum ada")
-            return
-        end
-        local position = root.Position
-        local text = string.format("%.1f, %.1f, %.1f", position.X, position.Y, position.Z)
-        print("[Auto Tree] posisi aku = " .. text)
-        pcall(function()
-            setclipboard(text)
-        end)
-        setStatus("Posisi kamu disalin: " .. text)
-    end)
-    UI.note(page, "★ = tandai favorit (disimpan, tetap ada setelah rejoin). COPY = tabel Lua { name, x, y, z } "
-        .. "untuk dijadikan fixed tree list di script lain.", 44)
     TREE.info = UI.info(page, 26)
     TREE.list = UI.list(page)
     UI.buildApp = "hunt"
-
-    -- Tombol filter SEMUA / FAVORIT
-    if TREE.filterButton then
-        UI.connect(TREE.filterButton.Activated, function()
-            CFG.treeFavOnly = not CFG.treeFavOnly
-            TREE.filterButton.Text = CFG.treeFavOnly and "TAMPIL: FAVORIT" or "TAMPIL: SEMUA"
-            SET.save()
-            TREE.refresh()
-        end)
-    end
 
     function TREE.refresh()
         if not TREE.list then
@@ -6501,88 +6320,53 @@ local function setupTree()
         end
         UI.clearList(TREE.list)
         local _, root = C.get()
-        local favCount, shown = 0, 0
-        for _, tree in ipairs(trees) do
-            if favorites[tree.key] then
-                favCount += 1
-            end
-        end
-        local savedCount = 0
-        for _ in pairs(favorites) do
-            savedCount += 1
-        end
-        TREE.info.Text = string.format("%d pohon | %d favorit di sini (tersimpan %d)", #trees, favCount, savedCount)
-        if #trees == 0 then
-            UI.listRow(TREE.list, "Belum di-scan. Tekan SCAN TREE", UI.COL.dim, {})
-            return
-        end
+        local busy = 0
         for index, tree in ipairs(trees) do
-            local fav = favorites[tree.key] == true
-            if not CFG.treeFavOnly or fav then
-                shown += 1
-                if shown > 60 then
-                    UI.listRow(TREE.list, "... (lebih dari 60, pakai TAMPIL: FAVORIT)", UI.COL.dim, {}, index)
-                    break
-                end
-                local occupied = tree.model.Parent and playerNear(tree.position)
-                local distance = root and AREA.flatDist(tree.position, root.Position) or math.huge
-                local near = distance <= CFG.treeNearDist
-                local textColor = occupied and Color3.fromRGB(255, 130, 130)
-                    or (fav and Color3.fromRGB(255, 215, 60) or UI.COL.text)
-                if near then
-                    -- latar kuning: teks gelap biar terbaca
-                    textColor = occupied and Color3.fromRGB(150, 0, 0) or Color3.fromRGB(25, 25, 25)
-                end
-                local row = UI.listRow(TREE.list,
-                    string.format("%s%s | %.0f stud | %s", fav and "★ " or "", tree.name,
-                        distance == math.huge and 0 or distance, occupied and ("TERISI " .. occupied.Name) or "KOSONG"),
-                    textColor,
-                    {
-                        { "POS", UI.COL.blue, function()
-                            local text = string.format("%.1f, %.1f, %.1f", tree.position.X, tree.position.Y, tree.position.Z)
-                            print("[Auto Tree] " .. tree.name .. " = " .. text)
-                            pcall(function()
-                                setclipboard(text)
-                            end)
-                            setStatus("Posisi " .. tree.name .. " disalin: " .. text)
-                        end, 38 },
-                        { fav and "FAV" or "fav", fav and UI.COL.orange or UI.COL.gray, function()
-                            if favorites[tree.key] then
-                                favorites[tree.key] = nil
-                            else
-                                favorites[tree.key] = true
-                            end
-                            saveFavorites()
-                            TREE.drawMarks()
-                            TREE.refresh()
-                        end, 38 },
-                        { "TP", UI.COL.purple, function()
-                            UI.teleportTo(tree.position + Vector3.new(0, 3, 0), tree.name)
-                        end, 30 },
-                    }, index)
-                if near then
-                    row.BackgroundColor3 = Color3.fromRGB(240, 200, 40)
-                end
+            local people = peopleNear(tree.position)
+            if #people > 0 then
+                busy += 1
+            end
+            local distance = root and AREA.flatDist(tree.position, root.Position)
+            local near = distance and distance <= CFG.treeNearDist
+            local status = "KOSONG"
+            if #people > 0 then
+                status = "TERISI " .. people[1].name .. (#people > 1 and (" +" .. (#people - 1)) or "")
+            end
+            local textColor = #people > 0 and Color3.fromRGB(255, 130, 130) or UI.COL.text
+            if near then
+                -- latar kuning: teks gelap biar terbaca
+                textColor = #people > 0 and Color3.fromRGB(150, 0, 0) or Color3.fromRGB(25, 25, 25)
+            end
+            local row = UI.listRow(TREE.list,
+                string.format("%s | %s | %s", tree.name, distance and string.format("%.0f stud", distance) or "-", status),
+                textColor,
+                {
+                    { "POS", UI.COL.gray, function()
+                        local p = tree.position
+                        copyText(string.format("%.1f, %.1f, %.1f", p.X, p.Y, p.Z), "Posisi " .. tree.name)
+                    end, 38 },
+                    { "TP", UI.COL.purple, function()
+                        UI.teleportTo(tree.position, tree.name)
+                    end, 34 },
+                }, index)
+            if near then
+                row.BackgroundColor3 = Color3.fromRGB(240, 200, 40)
             end
         end
+        TREE.info.Text = string.format("%d pohon | %d TERISI | %d KOSONG", #trees, busy, #trees - busy)
     end
     TREE.refresh()
 
-    -- Status clicker & status TERISI/KOSONG diperbarui saat tab terbuka
+    -- Status clicker (hanya teks, saat tab CLICKER terbuka). Daftar ENCHANT TIDAK auto refresh:
+    -- diperbarui lewat tombol REFRESH PEOPLE / saat tab dibuka (ringan untuk multi akun).
     task.spawn(function()
-        local nextList = 0
         while ST.alive do
             if UI.currentTab == "CLICKER" and TREE.clickInfo then
                 TREE.clickInfo.Text = (TREE.clicking and "JALAN | " or "") .. (TREE.clickStatus or "")
             end
-            if UI.currentTab == "ENCHANT" and os.clock() >= nextList and #trees > 0 then
-                nextList = os.clock() + 1
-                TREE.refresh()
-            end
-            task.wait(0.3)
+            task.wait(0.5)
         end
         TREE.stopClick()
-        clearMarks()
     end)
 end
 setupTree()
@@ -6678,6 +6462,8 @@ function UI.onTabShown(name)
         UI.refreshProfiles()
     elseif name == "PANEN" or name == "PATH" then
         FARM.refresh()
+    elseif name == "ENCHANT" and TREE.refresh then
+        TREE.refresh() -- sekali saat tab dibuka (tidak ada auto refresh)
     end
 end
 
