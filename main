@@ -166,12 +166,20 @@ local CFG = {
     respawnQWait = 2,      -- tunggu setelah respawn sebelum tekan Q / pegang senjata (detik)
     sprint = false,        -- LARI: tahan Shift selama berjalan
     -- ===== GRAPHIC (disimpan per akun & ikut profil, dipasang otomatis saat script dijalankan) =====
+    -- ===== AUTO TREE =====
+    treeClickCount = 1,    -- CLICKER: tekan F per putaran
+    treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
+    treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
+    treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
+    treeShowFav = true,    -- ENCHANT: bintang di atas pohon favorit
+    treeFavOnly = false,   -- ENCHANT: daftar hanya menampilkan favorit
     gfxEffects = false,    -- matikan efek visual (partikel, trail, beam, bloom, blur, dll)
     gfxShadows = false,    -- matikan bayangan
     gfxPlain = false,      -- tekstur polos: material SmoothPlastic, warna abu-abu, tekstur/decal disembunyikan
     gfx3dOff = false,      -- matikan render 3D (layar kosong, game & script tetap jalan)
     gfxTerrain = false,    -- terrain polos: warna material abu-abu, air datar, rumput dekorasi mati
     gfxNoAnim = false,     -- hentikan animasi mob & pemain lain (karakter sendiri TIDAK)
+    gfxWeather = false,    -- matikan cuaca: objek bernama mirip cuaca (partikel, part, suara) + kabut
     gfxHidePets = false,   -- sembunyikan semua pet di workspace.Pets (ringan + tidak menghalangi jalan)
     gfxFps = 0,            -- batas FPS (0 = tidak dibatasi), butuh setfpscap dari executor
     walkMove = true,       -- JALAN: GERAK TANPA KAMERA (Humanoid:Move = jalur yang sama dengan tombol W)
@@ -318,7 +326,8 @@ local SET = {
         attackGap = { min = 0.1 }, huntTimeout = { min = 5 }, groupRadius = { min = 1 },
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
-        houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -333,7 +342,8 @@ local SET = {
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
-        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets",
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather",
+        "treeLock", "treeShowFav", "treeFavOnly",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -2359,6 +2369,7 @@ end
 -- ==========================================================
 local HUNT = {}
 local FARM = { harvests = 0, plants = 0 } -- diisi di bagian AUTO FARM (setelah UI)
+local TREE = {} -- diisi di bagian AUTO TREE (setelah UI)
 
 -- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1). false = di-STOP
 function HUNT.buff(warrior, where)
@@ -3243,6 +3254,7 @@ local UI = {
     APPS = {
         { key = "hunt", label = "AUTO HUNT" },
         { key = "farm", label = "AUTO FARM" },
+        { key = "tree", label = "AUTO TREE" },
         { key = "graphic", label = "GRAPHIC" },
     },
     currentApp = "hunt", buildApp = "hunt",
@@ -3511,9 +3523,9 @@ do
     -- Pilihan fitur (menu atas)
     for index, app in ipairs(UI.APPS) do
         local button = UI.round(UI.make("TextButton", {
-            Size = UDim2.new(0, 100, 0, 24), Position = UDim2.new(0, 92 + (index - 1) * 106, 0, 6),
+            Size = UDim2.new(0, 84, 0, 24), Position = UDim2.new(0, 92 + (index - 1) * 88, 0, 6),
             BackgroundColor3 = UI.COL.item, Text = app.label, TextColor3 = Color3.fromRGB(255, 255, 255),
-            Font = Enum.Font.GothamBold, TextSize = 12,
+            Font = Enum.Font.GothamBold, TextSize = 11,
         }, titleBar), 5)
         UI.appButtons[app.key] = button
         UI.connect(button.Activated, function()
@@ -5549,6 +5561,7 @@ local function setupGraphic()
         parts = setmetatable({}, { __mode = "k" }),
         decals = setmetatable({}, { __mode = "k" }),
         surfaces = {}, atmosphere = nil, shadows = nil, terrain = nil, pets = {},
+        weather = setmetatable({}, { __mode = "k" }), fog = nil,
     }
     local GFX = { busy = {} }
 
@@ -5781,6 +5794,129 @@ local function setupGraphic()
         processAll("anim", workspace, animOne)
     end
 
+    -- ---------- CUACA ----------
+    -- Objek yang NAMANYA mirip cuaca (beserta isinya): partikel/beam/trail mati, part disembunyikan
+    -- & bisa ditembus, suara berhenti. Ditambah kabut Lighting dijauhkan. Script cuaca TIDAK dihentikan.
+    local WEATHER_WORDS = { "weather", "rain", "snow", "storm", "thunder", "lightning", "blizzard", "fog", "hail", "drizzle" }
+    local WEATHER_NOT = { "terrain", "train", "brain", "grain", "drain", "rainbow", "fogg" }
+    local function weatherName(name)
+        name = name:lower()
+        for _, word in ipairs(WEATHER_NOT) do
+            if name:find(word, 1, true) then
+                name = name:gsub(word, "")
+            end
+        end
+        for _, word in ipairs(WEATHER_WORDS) do
+            if name:find(word, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+    local function weatherRoot(object)
+        local current = object
+        while current and current ~= game do
+            if weatherName(current.Name) then
+                return current
+            end
+            current = current.Parent
+        end
+        return nil
+    end
+    local function weatherOne(object, off)
+        if not weatherRoot(object) or ours(object) then
+            return
+        end
+        if off then
+            if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail")
+                or object:IsA("Smoke") or object:IsA("Fire") or object:IsA("Sparkles") then
+                if saved.weather[object] == nil then
+                    saved.weather[object] = { kind = "enabled", value = object.Enabled }
+                end
+                object.Enabled = false
+            elseif object:IsA("BasePart") then
+                if saved.weather[object] == nil then
+                    saved.weather[object] = { kind = "part", value = object.Transparency, collide = object.CanCollide }
+                end
+                object.LocalTransparencyModifier = 1
+                object.Transparency = 1
+                object.CanCollide = false
+            elseif object:IsA("Sound") then
+                if saved.weather[object] == nil then
+                    saved.weather[object] = { kind = "sound", value = object.Volume }
+                end
+                object.Volume = 0
+            end
+        else
+            local data = saved.weather[object]
+            if data then
+                if data.kind == "enabled" then
+                    object.Enabled = data.value
+                elseif data.kind == "part" then
+                    object.LocalTransparencyModifier = 0
+                    object.Transparency = data.value
+                    object.CanCollide = data.collide
+                elseif data.kind == "sound" then
+                    object.Volume = data.value
+                end
+                saved.weather[object] = nil
+            end
+        end
+    end
+    function GFX.applyWeather()
+        local off = CFG.gfxWeather
+        processAll("weather", workspace, weatherOne, off)
+        for _, object in ipairs(Lighting:GetDescendants()) do
+            pcall(weatherOne, object, off)
+        end
+        if off then
+            if not saved.fog then
+                saved.fog = { Lighting.FogStart, Lighting.FogEnd }
+            end
+            Lighting.FogStart, Lighting.FogEnd = 100000, 100000
+        elseif saved.fog then
+            Lighting.FogStart, Lighting.FogEnd = saved.fog[1], saved.fog[2]
+            saved.fog = nil
+        end
+    end
+    -- CEK CUACA: daftar semua objek & script bernama mirip cuaca (F9 + salin)
+    function GFX.scanWeather()
+        local lines = { "[Auto Hunt V2] CEK CUACA:" }
+        local count = 0
+        local roots = { workspace, Lighting, game:GetService("ReplicatedStorage"), game:GetService("SoundService") }
+        local playerScripts = player:FindFirstChildOfClass("PlayerScripts")
+        local playerGui = player:FindFirstChildOfClass("PlayerGui")
+        if playerScripts then
+            table.insert(roots, playerScripts)
+        end
+        if playerGui then
+            table.insert(roots, playerGui)
+        end
+        for _, root in ipairs(roots) do
+            for _, object in ipairs(root:GetDescendants()) do
+                if weatherName(object.Name) and count < 80 then
+                    count += 1
+                    local extra = ""
+                    if object:IsA("ParticleEmitter") or object:IsA("Beam") then
+                        extra = object.Enabled and " [aktif]" or " [mati]"
+                    elseif object:IsA("LocalScript") or object:IsA("Script") then
+                        extra = object.Enabled and " [SCRIPT jalan]" or " [SCRIPT mati]"
+                    end
+                    table.insert(lines, string.format("  %s (%s, isi %d)%s", object:GetFullName(), object.ClassName,
+                        #object:GetDescendants(), extra))
+                end
+            end
+        end
+        table.insert(lines, string.format("  Lighting: FogStart %s FogEnd %s | jumlah %d objek", tostring(Lighting.FogStart),
+            tostring(Lighting.FogEnd), count))
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        return count
+    end
+
     -- ---------- PET ----------
     -- Pet dilepas dari dunia (Parent = nil) HANYA di layarmu: tidak digambar & tidak bisa ditabrak.
     -- Disimpan supaya bisa dikembalikan saat toggle dimatikan.
@@ -5807,8 +5943,39 @@ local function setupGraphic()
             saved.pets = {}
         end
     end
+    -- PET TEMBUS (selalu aktif): part pet tidak bisa ditabrak (CanCollide false) dan dianggap boleh
+    -- dilewati pathfinding (PathfindingModifier PassThrough). Jalur & kamera tidak lagi memutari pet.
+    local function ghostPart(object)
+        if not object:IsA("BasePart") then
+            return
+        end
+        object.CanCollide = false
+        if not object:FindFirstChild("AutoHuntPassThrough") then
+            local modifier = Instance.new("PathfindingModifier")
+            modifier.Name = "AutoHuntPassThrough"
+            modifier.PassThrough = true
+            modifier.Parent = object
+        end
+    end
+    local function ghostPet(pet)
+        pcall(ghostPart, pet)
+        for _, object in ipairs(pet:GetDescendants()) do
+            pcall(ghostPart, object)
+        end
+    end
+
     -- Pet baru / folder Pets yang baru muncul
     local function watchPets(folder)
+        for _, pet in ipairs(folder:GetChildren()) do
+            ghostPet(pet)
+        end
+        UI.connect(folder.DescendantAdded, function(object)
+            if object:IsA("BasePart") then
+                task.defer(function()
+                    pcall(ghostPart, object)
+                end)
+            end
+        end)
         UI.connect(folder.ChildAdded, function(pet)
             if CFG.gfxHidePets then
                 task.defer(function()
@@ -5832,6 +5999,7 @@ local function setupGraphic()
     end)
 
     function GFX.applyAll()
+        GFX.applyWeather()
         GFX.applyPets()
         GFX.applyEffects()
         GFX.applyShadows()
@@ -5850,6 +6018,11 @@ local function setupGraphic()
         if CFG.gfxPlain then
             task.defer(function()
                 pcall(plainOne, object, true)
+            end)
+        end
+        if CFG.gfxWeather then
+            task.defer(function()
+                pcall(weatherOne, object, true)
             end)
         end
         if CFG.gfxNoAnim and object:IsA("Animator") then
@@ -5903,6 +6076,17 @@ local function setupGraphic()
         GFX.applyAnim()
     end)
     UI.toggle(page, function()
+        return "MATIKAN CUACA (hujan, salju, kabut): " .. (CFG.gfxWeather and "ON" or "OFF"),
+            CFG.gfxWeather and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.gfxWeather = not CFG.gfxWeather
+        GFX.applyWeather()
+    end)
+    UI.button(page, "CEK CUACA (F9 + salin)", UI.COL.gray, function()
+        local count = GFX.scanWeather()
+        setStatus(string.format("CEK CUACA: %d objek ditemukan, hasil di F9 & disalin", count))
+    end, 26)
+    UI.toggle(page, function()
         return "SEMBUNYIKAN PET (workspace.Pets): " .. (CFG.gfxHidePets and "ON" or "OFF"),
             CFG.gfxHidePets and UI.COL.green or UI.COL.gray
     end, function()
@@ -5933,6 +6117,440 @@ local function setupGraphic()
     GFX.applyAll()
 end
 setupGraphic()
+
+-- ==========================================================
+-- AUTO TREE: CLICKER (tekan F berulang) + ENCHANT TREE DETECTOR (scan, favorit, copy list)
+-- ==========================================================
+local function setupTree()
+    local HttpService = game:GetService("HttpService")
+    local TREE_FOLDER_PATH = { "Maps", "Vegetation", "Trees" }
+    local TREE_PREFIX = "EnchantedTree"
+    local FAV_FILE = "auto_tree_favorites.json"
+    local CLICK_GAP = 0.1 -- jeda antar tekan F dalam satu putaran
+    local trees = {}      -- { model, position, key, name }
+    local favorites = {}  -- [key "x,y,z"] = true
+    local marks = {}      -- penanda bintang di dunia
+
+    for key in pairs(FILE.load(FAV_FILE) or {}) do
+        favorites[tostring(key)] = true
+    end
+    local function saveFavorites()
+        FILE.save(FAV_FILE, favorites)
+    end
+    -- Kunci pohon = posisi dibulatkan (nama pohon sering sama semua)
+    local function treeKey(position)
+        return string.format("%d,%d,%d", math.floor(position.X + 0.5), math.floor(position.Y + 0.5),
+            math.floor(position.Z + 0.5))
+    end
+
+    -- ==========================================================
+    -- CLICKER: tekan F [jumlah] kali, tunggu [delay] detik, ulang sampai STOP
+    -- ==========================================================
+    TREE.clicking = false
+    TREE.clickStatus = "Siap"
+    local savedCamera = nil
+    local function lockOn()
+        if not CFG.treeLock then
+            return
+        end
+        local camera = workspace.CurrentCamera
+        savedCamera = camera.CFrame
+        camera.CameraType = Enum.CameraType.Scriptable
+        local _, root = C.get()
+        if root then
+            root.Anchored = true -- karakter tidak bergeser selama clicker jalan
+        end
+        local RunService = game:GetService("RunService")
+        pcall(function()
+            RunService:UnbindFromRenderStep("AutoTreeCameraLock")
+        end)
+        RunService:BindToRenderStep("AutoTreeCameraLock", Enum.RenderPriority.Camera.Value + 1, function()
+            if TREE.clicking and savedCamera then
+                camera.CameraType = Enum.CameraType.Scriptable
+                camera.CFrame = savedCamera
+            end
+        end)
+    end
+    local function lockOff()
+        pcall(function()
+            game:GetService("RunService"):UnbindFromRenderStep("AutoTreeCameraLock")
+        end)
+        local camera = workspace.CurrentCamera
+        if camera and camera.CameraType == Enum.CameraType.Scriptable then
+            camera.CameraType = Enum.CameraType.Custom
+        end
+        local character = player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.Anchored = false
+        end
+        savedCamera = nil
+    end
+    local function clickWait(seconds)
+        local elapsed = 0
+        while elapsed < seconds do
+            if not TREE.clicking or not ST.alive then
+                return false
+            end
+            elapsed += task.wait()
+        end
+        return TREE.clicking and ST.alive
+    end
+    function TREE.startClick()
+        if TREE.clicking then
+            return
+        end
+        TREE.clicking = true
+        lockOn()
+        task.spawn(function()
+            local round = 0
+            while TREE.clicking and ST.alive do
+                round += 1
+                local count = math.max(1, math.floor(CFG.treeClickCount))
+                for i = 1, count do
+                    if not TREE.clicking then
+                        break
+                    end
+                    C.press(Enum.KeyCode.F)
+                    TREE.clickStatus = string.format("Putaran %d | F %d/%d", round, i, count)
+                    if i < count and not clickWait(CLICK_GAP) then
+                        break
+                    end
+                end
+                local untilTime = os.clock() + CFG.treeClickDelay
+                while TREE.clicking and ST.alive and os.clock() < untilTime do
+                    TREE.clickStatus = string.format("Putaran %d | F lagi %.1f dtk", round, untilTime - os.clock())
+                    task.wait(0.1)
+                end
+            end
+        end)
+    end
+    function TREE.stopClick()
+        if not TREE.clicking and not savedCamera then
+            return
+        end
+        TREE.clicking = false
+        lockOff()
+        TREE.clickStatus = "Berhenti"
+    end
+    function TREE.toggleClick()
+        if TREE.clicking then
+            TREE.stopClick()
+        else
+            TREE.startClick()
+        end
+    end
+
+    -- ==========================================================
+    -- ENCHANT TREE DETECTOR (cara scan sama dengan enchant_tree_simple.lua)
+    -- ==========================================================
+    local function treeFolder()
+        local current = workspace
+        for _, name in ipairs(TREE_FOLDER_PATH) do
+            current = current and current:FindFirstChild(name)
+        end
+        return current
+    end
+    -- Posisi pohon: Model = pivot | Part = posisinya | Folder = batang (..Trunk..) / part pertama
+    local function treePosition(model)
+        if model:IsA("Model") then
+            return model:GetPivot().Position
+        elseif model:IsA("BasePart") then
+            return model.Position
+        end
+        for _, child in ipairs(model:GetDescendants()) do
+            if child.Name:find("Trunk", 1, true) then
+                if child:IsA("Model") then
+                    return child:GetPivot().Position
+                elseif child:IsA("BasePart") then
+                    return child.Position
+                end
+            end
+        end
+        local part = model:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+    local function isTree(object)
+        return object.Name:sub(1, #TREE_PREFIX) == TREE_PREFIX and not object.Name:find("_Trunk", 1, true)
+    end
+    -- Pemain lain dekat pohon (dalam treePlayerRadius) = TERISI
+    local function playerNear(position)
+        for _, other in ipairs(Players:GetPlayers()) do
+            local character = other ~= player and other.Character
+            local otherRoot = character and character:FindFirstChild("HumanoidRootPart")
+            if otherRoot and (otherRoot.Position - position).Magnitude <= CFG.treePlayerRadius then
+                return other
+            end
+        end
+        return nil
+    end
+
+    -- Penanda bintang di atas pohon favorit (hanya di layarmu)
+    local function clearMarks()
+        for _, mark in ipairs(marks) do
+            mark:Destroy()
+        end
+        marks = {}
+    end
+    function TREE.drawMarks()
+        clearMarks()
+        if not CFG.treeShowFav then
+            return
+        end
+        for _, tree in ipairs(trees) do
+            if favorites[tree.key] and tree.model.Parent then
+                local part = tree.model:IsA("BasePart") and tree.model or tree.model:FindFirstChildWhichIsA("BasePart", true)
+                if part then
+                    local billboard = Instance.new("BillboardGui")
+                    billboard.Size = UDim2.new(0, 120, 0, 34)
+                    billboard.StudsOffsetWorldSpace = (tree.position - part.Position) + Vector3.new(0, 12, 0)
+                    billboard.AlwaysOnTop = true
+                    billboard.Adornee = part
+                    billboard.Parent = gui
+                    local label = Instance.new("TextLabel")
+                    label.Size = UDim2.new(1, 0, 1, 0)
+                    label.BackgroundTransparency = 1
+                    label.Text = "★ " .. tree.name
+                    label.TextColor3 = Color3.fromRGB(255, 215, 60)
+                    label.TextStrokeTransparency = 0
+                    label.Font = Enum.Font.GothamBold
+                    label.TextSize = 15
+                    label.Parent = billboard
+                    table.insert(marks, billboard)
+                end
+            end
+        end
+    end
+
+    function TREE.scan()
+        trees = {}
+        local seen = {}
+        local function add(object)
+            local position = treePosition(object)
+            if position then
+                local key = treeKey(position)
+                if not seen[key] then
+                    seen[key] = true
+                    table.insert(trees, { model = object, position = position, key = key })
+                end
+            end
+        end
+        local folder = treeFolder()
+        for _, object in ipairs(folder and folder:GetChildren() or {}) do
+            if isTree(object) then
+                add(object)
+            end
+        end
+        if #trees == 0 then
+            -- Cadangan: seluruh workspace (ambil yang paling luar)
+            for _, object in ipairs(workspace:GetDescendants()) do
+                if isTree(object) then
+                    local parent, nested = object.Parent, false
+                    while parent and parent ~= workspace do
+                        if isTree(parent) then
+                            nested = true
+                            break
+                        end
+                        parent = parent.Parent
+                    end
+                    if not nested then
+                        add(object)
+                    end
+                end
+            end
+        end
+        local _, root = C.get()
+        if root then
+            table.sort(trees, function(a, b)
+                return (a.position - root.Position).Magnitude < (b.position - root.Position).Magnitude
+            end)
+        end
+        local favCount = 0
+        for index, tree in ipairs(trees) do
+            tree.name = "Tree " .. index
+            if favorites[tree.key] then
+                favCount += 1
+            end
+        end
+        print(string.format("[Auto Tree] scan: %d enchant tree, %d favorit", #trees, favCount))
+        setStatus(string.format("Scan: %d enchant tree (%d favorit)", #trees, favCount))
+        TREE.drawMarks()
+        TREE.refresh()
+    end
+
+    -- Daftar untuk dicopy (format tabel Lua, siap ditempel ke script lain)
+    function TREE.copyList(onlyFavorites)
+        local lines = {}
+        local count = 0
+        for _, tree in ipairs(trees) do
+            if not onlyFavorites or favorites[tree.key] then
+                count += 1
+                table.insert(lines, string.format('    { name = "%s", x = %.1f, y = %.1f, z = %.1f },',
+                    onlyFavorites and ("Fav " .. count) or tree.name, tree.position.X, tree.position.Y, tree.position.Z))
+            end
+        end
+        -- Favorit yang tidak terlihat di scan sekarang (jauh / belum dimuat) tetap ikut dari file
+        if onlyFavorites then
+            local listed = {}
+            for _, tree in ipairs(trees) do
+                listed[tree.key] = true
+            end
+            for key in pairs(favorites) do
+                if not listed[key] then
+                    local x, y, z = key:match("^(-?%d+),(-?%d+),(-?%d+)$")
+                    if x then
+                        count += 1
+                        table.insert(lines, string.format('    { name = "Fav %d", x = %s, y = %s, z = %s }, -- dari file',
+                            count, x, y, z))
+                    end
+                end
+            end
+        end
+        local text = string.format("-- Enchant tree %s (%d pohon)\nlocal FIXED_TREES = {\n%s\n}",
+            onlyFavorites and "favorit" or "semua", count, table.concat(lines, "\n"))
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        setStatus(string.format("%d pohon disalin (%s), juga di F9", count, onlyFavorites and "favorit" or "semua"))
+    end
+
+    -- ==========================================================
+    -- MENU AUTO TREE
+    -- ==========================================================
+    UI.buildApp = "tree"
+
+    -- CLICKER
+    local page = UI.page("CLICKER", 1)
+    UI.section(page, "SIMPLE CLICKER (tekan F)")
+    UI.note(page, "Tekan F [jumlah] kali, tunggu [delay] detik, ulang sampai STOP. START kiri bawah = start/stop clicker.", 30)
+    UI.field(page, "treeClickCount", "Tekan F per putaran")
+    UI.field(page, "treeClickDelay", "Setiap ... detik")
+    UI.toggle(page, function()
+        return "KUNCI KAMERA & KARAKTER: " .. (CFG.treeLock and "ON" or "OFF"), CFG.treeLock and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.treeLock = not CFG.treeLock
+    end)
+    UI.button(page, "START / STOP CLICKER", UI.COL.blue, function()
+        TREE.toggleClick()
+    end)
+    TREE.clickInfo = UI.info(page, 28)
+
+    -- ENCHANT
+    page = UI.page("ENCHANT", 2)
+    UI.section(page, "ENCHANT TREE DETECTOR")
+    UI.field(page, "treePlayerRadius", "TERISI kalau ada pemain dalam (stud)")
+    local scanRow = UI.buttonRow(page, {
+        { "SCAN TREE", UI.COL.green, function()
+            TREE.scan()
+        end },
+        { CFG.treeFavOnly and "TAMPIL: FAVORIT" or "TAMPIL: SEMUA", UI.COL.gray, nil },
+    })
+    TREE.filterButton = scanRow[2]
+    UI.toggle(page, function()
+        return "BINTANG DI ATAS POHON FAVORIT: " .. (CFG.treeShowFav and "ON" or "OFF"),
+            CFG.treeShowFav and UI.COL.orange or UI.COL.gray
+    end, function()
+        CFG.treeShowFav = not CFG.treeShowFav
+        TREE.drawMarks()
+    end)
+    UI.buttonRow(page, {
+        { "COPY FAVORIT", UI.COL.purple, function()
+            TREE.copyList(true)
+        end },
+        { "COPY SEMUA", UI.COL.blue, function()
+            TREE.copyList(false)
+        end },
+    })
+    UI.note(page, "★ = tandai favorit (disimpan, tetap ada setelah rejoin). COPY = tabel Lua { name, x, y, z } "
+        .. "untuk dijadikan fixed tree list di script lain.", 44)
+    TREE.info = UI.info(page, 26)
+    TREE.list = UI.list(page)
+    UI.buildApp = "hunt"
+
+    -- Tombol filter SEMUA / FAVORIT
+    if TREE.filterButton then
+        UI.connect(TREE.filterButton.Activated, function()
+            CFG.treeFavOnly = not CFG.treeFavOnly
+            TREE.filterButton.Text = CFG.treeFavOnly and "TAMPIL: FAVORIT" or "TAMPIL: SEMUA"
+            SET.save()
+            TREE.refresh()
+        end)
+    end
+
+    function TREE.refresh()
+        if not TREE.list then
+            return
+        end
+        UI.clearList(TREE.list)
+        local _, root = C.get()
+        local favCount, shown = 0, 0
+        for _, tree in ipairs(trees) do
+            if favorites[tree.key] then
+                favCount += 1
+            end
+        end
+        local savedCount = 0
+        for _ in pairs(favorites) do
+            savedCount += 1
+        end
+        TREE.info.Text = string.format("%d pohon | %d favorit di sini (tersimpan %d)", #trees, favCount, savedCount)
+        if #trees == 0 then
+            UI.listRow(TREE.list, "Belum di-scan. Tekan SCAN TREE", UI.COL.dim, {})
+            return
+        end
+        for index, tree in ipairs(trees) do
+            local fav = favorites[tree.key] == true
+            if not CFG.treeFavOnly or fav then
+                shown += 1
+                if shown > 60 then
+                    UI.listRow(TREE.list, "... (lebih dari 60, pakai TAMPIL: FAVORIT)", UI.COL.dim, {}, index)
+                    break
+                end
+                local occupied = tree.model.Parent and playerNear(tree.position)
+                local distance = root and AREA.flatDist(tree.position, root.Position) or 0
+                UI.listRow(TREE.list,
+                    string.format("%s%s | %.0f stud | %s", fav and "★ " or "", tree.name, distance,
+                        occupied and ("TERISI " .. occupied.Name) or "KOSONG"),
+                    occupied and Color3.fromRGB(255, 130, 130) or (fav and Color3.fromRGB(255, 215, 60) or UI.COL.text),
+                    {
+                        { fav and "FAV" or "fav", fav and UI.COL.orange or UI.COL.gray, function()
+                            if favorites[tree.key] then
+                                favorites[tree.key] = nil
+                            else
+                                favorites[tree.key] = true
+                            end
+                            saveFavorites()
+                            TREE.drawMarks()
+                            TREE.refresh()
+                        end, 38 },
+                        { "TP", UI.COL.purple, function()
+                            UI.teleportTo(tree.position + Vector3.new(0, 3, 0), tree.name)
+                        end, 30 },
+                    }, index)
+            end
+        end
+    end
+    TREE.refresh()
+
+    -- Status clicker & status TERISI/KOSONG diperbarui saat tab terbuka
+    task.spawn(function()
+        local nextList = 0
+        while ST.alive do
+            if UI.currentTab == "CLICKER" and TREE.clickInfo then
+                TREE.clickInfo.Text = (TREE.clicking and "JALAN | " or "") .. (TREE.clickStatus or "")
+            end
+            if UI.currentTab == "ENCHANT" and os.clock() >= nextList and #trees > 0 then
+                nextList = os.clock() + 2
+                TREE.refresh()
+            end
+            task.wait(0.3)
+        end
+        TREE.stopClick()
+        clearMarks()
+    end)
+end
+setupTree()
 
 -- ==========================================================
 -- START / STOP / MINIMIZE
@@ -6087,6 +6705,9 @@ function HUNT.toggle()
 end
 
 function HUNT.exit()
+    if TREE.stopClick then
+        pcall(TREE.stopClick) -- lepas kunci kamera & karakter
+    end
     HUNT.stop("Script dimatikan")
     ST.alive = false
     for _, connection in ipairs(conns) do
@@ -6102,6 +6723,10 @@ _G.StopAutoHuntV2 = HUNT.exit
 
 -- START di window = fitur yang sedang dibuka di menu atas
 UI.connect(UI.startButton.Activated, function()
+    if UI.currentApp == "tree" then
+        TREE.toggleClick() -- menu AUTO TREE: START = clicker
+        return
+    end
     HUNT.toggleApp(UI.currentApp == "farm" and "farm" or "hunt") -- menu GRAPHIC: START = AUTO HUNT
 end)
 -- STOP di window kecil = hentikan apa pun yang jalan
@@ -6155,6 +6780,9 @@ task.spawn(function()
             UI.detailLabel.Text = detail
             local runningHere = ST.active and ST.app == (UI.currentApp == "farm" and "farm" or "hunt")
             local appName = UI.currentApp == "farm" and "FARM" or "HUNT"
+            if UI.currentApp == "tree" then
+                runningHere, appName = TREE.clicking == true, "CLICK"
+            end
             UI.startButton.Text = (runningHere and "STOP\n" or "START\n") .. appName
             UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
             if ST.app == "farm" then
