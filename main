@@ -171,6 +171,7 @@ local CFG = {
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
+    treeNearDist = 20,     -- ENCHANT: baris pohon berlatar kuning kalau kamu sedekat ini
     treeShowFav = true,    -- ENCHANT: bintang di atas pohon favorit
     treeFavOnly = false,   -- ENCHANT: daftar hanya menampilkan favorit
     gfxEffects = false,    -- matikan efek visual (partikel, trail, beam, bloom, blur, dll)
@@ -327,7 +328,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -6440,6 +6441,7 @@ local function setupTree()
     page = UI.page("ENCHANT", 2)
     UI.section(page, "ENCHANT TREE DETECTOR")
     UI.field(page, "treePlayerRadius", "TERISI kalau ada pemain dalam (stud)")
+    UI.field(page, "treeNearDist", "Latar KUNING kalau aku dalam (stud)")
     local scanRow = UI.buttonRow(page, {
         { "SCAN TREE", UI.COL.green, function()
             TREE.scan()
@@ -6462,6 +6464,21 @@ local function setupTree()
             TREE.copyList(false)
         end },
     })
+    -- Posisi karakter sekarang (untuk mencatat titik tertentu)
+    UI.button(page, "COPY POSISI AKU", UI.COL.green, function()
+        local _, root = C.get()
+        if not root then
+            setStatus("Karakter belum ada")
+            return
+        end
+        local position = root.Position
+        local text = string.format("%.1f, %.1f, %.1f", position.X, position.Y, position.Z)
+        print("[Auto Tree] posisi aku = " .. text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        setStatus("Posisi kamu disalin: " .. text)
+    end)
     UI.note(page, "★ = tandai favorit (disimpan, tetap ada setelah rejoin). COPY = tabel Lua { name, x, y, z } "
         .. "untuk dijadikan fixed tree list di script lain.", 44)
     TREE.info = UI.info(page, 26)
@@ -6508,12 +6525,27 @@ local function setupTree()
                     break
                 end
                 local occupied = tree.model.Parent and playerNear(tree.position)
-                local distance = root and AREA.flatDist(tree.position, root.Position) or 0
-                UI.listRow(TREE.list,
-                    string.format("%s%s | %.0f stud | %s", fav and "★ " or "", tree.name, distance,
-                        occupied and ("TERISI " .. occupied.Name) or "KOSONG"),
-                    occupied and Color3.fromRGB(255, 130, 130) or (fav and Color3.fromRGB(255, 215, 60) or UI.COL.text),
+                local distance = root and AREA.flatDist(tree.position, root.Position) or math.huge
+                local near = distance <= CFG.treeNearDist
+                local textColor = occupied and Color3.fromRGB(255, 130, 130)
+                    or (fav and Color3.fromRGB(255, 215, 60) or UI.COL.text)
+                if near then
+                    -- latar kuning: teks gelap biar terbaca
+                    textColor = occupied and Color3.fromRGB(150, 0, 0) or Color3.fromRGB(25, 25, 25)
+                end
+                local row = UI.listRow(TREE.list,
+                    string.format("%s%s | %.0f stud | %s", fav and "★ " or "", tree.name,
+                        distance == math.huge and 0 or distance, occupied and ("TERISI " .. occupied.Name) or "KOSONG"),
+                    textColor,
                     {
+                        { "POS", UI.COL.blue, function()
+                            local text = string.format("%.1f, %.1f, %.1f", tree.position.X, tree.position.Y, tree.position.Z)
+                            print("[Auto Tree] " .. tree.name .. " = " .. text)
+                            pcall(function()
+                                setclipboard(text)
+                            end)
+                            setStatus("Posisi " .. tree.name .. " disalin: " .. text)
+                        end, 38 },
                         { fav and "FAV" or "fav", fav and UI.COL.orange or UI.COL.gray, function()
                             if favorites[tree.key] then
                                 favorites[tree.key] = nil
@@ -6528,6 +6560,9 @@ local function setupTree()
                             UI.teleportTo(tree.position + Vector3.new(0, 3, 0), tree.name)
                         end, 30 },
                     }, index)
+                if near then
+                    row.BackgroundColor3 = Color3.fromRGB(240, 200, 40)
+                end
             end
         end
     end
@@ -6541,7 +6576,7 @@ local function setupTree()
                 TREE.clickInfo.Text = (TREE.clicking and "JALAN | " or "") .. (TREE.clickStatus or "")
             end
             if UI.currentTab == "ENCHANT" and os.clock() >= nextList and #trees > 0 then
-                nextList = os.clock() + 2
+                nextList = os.clock() + 1
                 TREE.refresh()
             end
             task.wait(0.3)
