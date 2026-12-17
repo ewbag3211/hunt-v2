@@ -172,6 +172,13 @@ local CFG = {
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
     treeNearDist = 20,     -- ENCHANT: baris pohon berlatar kuning kalau kamu sedekat ini
+    treeDropItem = "Mat_ColorfulLog", -- DROP LOG: itemId
+    treeDropCategory = "Material",    -- DROP LOG: kategori
+    treeDropQty = 99,      -- DROP LOG: jumlah per slot
+    treeDropFrom = 1,      -- DROP LOG: dari slot inventory
+    treeDropTo = 25,       -- DROP LOG: sampai slot
+    treeDropGap = 1,       -- DROP LOG: jeda per slot (detik)
+    treeDropRepeat = false, -- DROP LOG: ulang dari awal terus
     gfxEffects = false,    -- matikan efek visual (partikel, trail, beam, bloom, blur, dll)
     gfxShadows = false,    -- matikan bayangan
     gfxPlain = false,      -- tekstur polos: material SmoothPlastic, warna abu-abu, tekstur/decal disembunyikan
@@ -326,7 +333,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -342,7 +349,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather",
-        "treeLock",
+        "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -5812,15 +5819,36 @@ local function setupGraphic()
         end
         return false
     end
+    -- Target cuaca PASTI (dari hasil CEK CUACA), bukan sekadar nama mirip, supaya pet Snowelf,
+    -- mount PlumThunder, Deco_Snowman, topi Snowflake, VFX Lightning skill TIDAK ikut hilang:
+    --   Workspace.Camera.WeatherRain / WeatherSnow (partikel hujan/salju yang ikut kamera)
+    --   Workspace.RainSplashEffects (cipratan hujan di tanah)
+    --   SoundService.Sounds.Weather + SoundService.weather_rain / weather_wind (suara)
+    local function weatherTarget(name)
+        return name:sub(1, 7):lower() == "weather" or name == "RainSplashEffects"
+    end
     local function weatherRoot(object)
         local current = object
         while current and current ~= game do
-            if weatherName(current.Name) then
+            if weatherTarget(current.Name) then
                 return current
             end
             current = current.Parent
         end
         return nil
+    end
+    -- Script cuaca game bisa menyalakan lagi partikelnya (ganti cuaca): kunci Enabled = false
+    local weatherLocked = setmetatable({}, { __mode = "k" })
+    local function lockEmitter(object)
+        if weatherLocked[object] then
+            return
+        end
+        weatherLocked[object] = true
+        object:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if CFG.gfxWeather and object.Enabled and weatherRoot(object) then
+                object.Enabled = false
+            end
+        end)
     end
     local function weatherOne(object, off)
         if not weatherRoot(object) or ours(object) then
@@ -5833,6 +5861,7 @@ local function setupGraphic()
                     saved.weather[object] = { kind = "enabled", value = object.Enabled }
                 end
                 object.Enabled = false
+                lockEmitter(object)
             elseif object:IsA("BasePart") then
                 if saved.weather[object] == nil then
                     saved.weather[object] = { kind = "part", value = object.Transparency, collide = object.CanCollide }
@@ -5864,9 +5893,26 @@ local function setupGraphic()
     end
     function GFX.applyWeather()
         local off = CFG.gfxWeather
-        processAll("weather", workspace, weatherOne, off)
-        for _, object in ipairs(Lighting:GetDescendants()) do
-            pcall(weatherOne, object, off)
+        -- Cuma folder/part cuaca yang sudah pasti (tidak menyisir seluruh workspace = ringan)
+        local roots = {}
+        local camera = workspace.CurrentCamera
+        for _, parent in ipairs({ camera, workspace, game:GetService("SoundService") }) do
+            for _, child in ipairs(parent and parent:GetChildren() or {}) do
+                if weatherTarget(child.Name) then
+                    table.insert(roots, child)
+                end
+            end
+        end
+        local sounds = game:GetService("SoundService"):FindFirstChild("Sounds")
+        local soundWeather = sounds and sounds:FindFirstChild("Weather")
+        if soundWeather then
+            table.insert(roots, soundWeather)
+        end
+        for _, root in ipairs(roots) do
+            pcall(weatherOne, root, off)
+            for _, object in ipairs(root:GetDescendants()) do
+                pcall(weatherOne, object, off)
+            end
         end
         if off then
             if not saved.fog then
@@ -6280,7 +6326,7 @@ local function setupTree()
         CFG.treeLock = not CFG.treeLock
     end)
     UI.button(page, "START / STOP CLICKER", UI.COL.blue, function()
-        TREE.toggleClick()
+        HUNT.toggleApp("tree") -- sama dengan START kiri bawah (hunt/farm dihentikan dulu)
     end)
     TREE.clickInfo = UI.info(page, 28)
 
@@ -6312,6 +6358,102 @@ local function setupTree()
     })
     TREE.info = UI.info(page, 26)
     TREE.list = UI.list(page)
+
+    -- ==========================================================
+    -- DROP LOG: drop item (Mat_ColorfulLog) dari slot inventory [dari]-[sampai]
+    -- lewat Remotes.Inventory.RequestDropItem { inventorySlot, quantity, itemId, category }
+    -- Jalan sendiri (tidak menggerakkan karakter), boleh barengan clicker/hunt/farm.
+    -- ==========================================================
+    TREE.dropping = false
+    TREE.dropSent = 0
+    TREE.dropStatus = "Siap"
+    local function dropRemote()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local inventory = remotes and remotes:FindFirstChild("Inventory")
+        return inventory and inventory:FindFirstChild("RequestDropItem")
+    end
+    local function runDrop()
+        local item = tostring(CFG.treeDropItem):match("^%s*(.-)%s*$")
+        local category = tostring(CFG.treeDropCategory):match("^%s*(.-)%s*$")
+        local from, to = math.floor(CFG.treeDropFrom), math.floor(CFG.treeDropTo)
+        if item == "" or category == "" or from > to then
+            TREE.dropStatus = "Input tidak valid (cek item / kategori / slot)"
+            TREE.dropping = false
+            return
+        end
+        repeat
+            for slot = from, to do
+                if not TREE.dropping or not ST.alive then
+                    return
+                end
+                local remote = dropRemote()
+                if not remote then
+                    TREE.dropStatus = "Remote Inventory.RequestDropItem tidak ditemukan"
+                    TREE.dropping = false
+                    return
+                end
+                pcall(function()
+                    remote:FireServer({
+                        inventorySlot = slot,
+                        quantity = math.floor(CFG.treeDropQty),
+                        itemId = item,
+                        category = category,
+                    })
+                end)
+                TREE.dropSent += 1
+                TREE.dropStatus = string.format("Drop %s x%d | slot %d/%d | terkirim %d",
+                    item, math.floor(CFG.treeDropQty), slot, to, TREE.dropSent)
+                local untilTime = os.clock() + math.max(CFG.treeDropGap, 0.3)
+                while TREE.dropping and ST.alive and os.clock() < untilTime do
+                    task.wait(0.1)
+                end
+            end
+        until not CFG.treeDropRepeat or not TREE.dropping or not ST.alive
+        if TREE.dropping then
+            TREE.dropping = false
+            TREE.dropStatus = string.format("Selesai: slot %d-%d | terkirim %d", from, to, TREE.dropSent)
+        end
+    end
+    function TREE.toggleDrop()
+        TREE.dropping = not TREE.dropping
+        if TREE.dropping then
+            task.spawn(runDrop)
+        else
+            TREE.dropStatus = string.format("Berhenti | terkirim %d", TREE.dropSent)
+        end
+    end
+
+    page = UI.page("DROP LOG", 3)
+    UI.section(page, "AUTO DROP COLORFUL LOG")
+    local function treeText(key, placeholder, label)
+        UI.note(page, label, 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            local value = box.Text:match("^%s*(.-)%s*$")
+            if value ~= "" then
+                CFG[key] = value
+                SET.save()
+            end
+            box.Text = tostring(CFG[key])
+        end)
+    end
+    treeText("treeDropItem", "itemId, misal Mat_ColorfulLog", "Item:")
+    treeText("treeDropCategory", "kategori, misal Material", "Kategori:")
+    UI.field(page, "treeDropQty", "Jumlah per slot")
+    UI.field(page, "treeDropFrom", "Dari slot")
+    UI.field(page, "treeDropTo", "Sampai slot")
+    UI.field(page, "treeDropGap", "Jeda per slot (dtk)")
+    UI.toggle(page, function()
+        return CFG.treeDropRepeat and "ULANG DARI AWAL: ON" or "ULANG DARI AWAL: OFF (sekali jalan)",
+            CFG.treeDropRepeat and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.treeDropRepeat = not CFG.treeDropRepeat
+    end)
+    local dropButton = UI.button(page, "START DROP", UI.COL.green, function()
+        TREE.toggleDrop()
+    end)
+    TREE.dropInfo = UI.info(page, 40)
     UI.buildApp = "hunt"
 
     function TREE.refresh()
@@ -6364,8 +6506,14 @@ local function setupTree()
             if UI.currentTab == "CLICKER" and TREE.clickInfo then
                 TREE.clickInfo.Text = (TREE.clicking and "JALAN | " or "") .. (TREE.clickStatus or "")
             end
+            if UI.currentTab == "DROP LOG" and TREE.dropInfo then
+                TREE.dropInfo.Text = TREE.dropStatus
+                dropButton.Text = TREE.dropping and "STOP DROP" or "START DROP"
+                dropButton.BackgroundColor3 = TREE.dropping and UI.COL.red or UI.COL.green
+            end
             task.wait(0.5)
         end
+        TREE.dropping = false
         TREE.stopClick()
     end)
 end
@@ -6508,6 +6656,24 @@ function HUNT.toggleApp(app)
         return -- anti dobel klik
     end
     ST.lastToggle = os.clock()
+    -- AUTO TREE (clicker): juga cuma boleh jalan sendiri
+    if app == "tree" then
+        if TREE.clicking then
+            TREE.stopClick()
+            setStatus("Clicker berhenti")
+            return
+        end
+        if ST.active then
+            HUNT.stop("Ganti fitur")
+        end
+        TREE.startClick()
+        setStatus("Mulai clicker")
+        UI.minimize(true)
+        return
+    end
+    if TREE.clicking then
+        TREE.stopClick()
+    end
     if ST.active and ST.app == app then
         HUNT.stop()
         return
@@ -6543,16 +6709,26 @@ end
 _G.StopAutoHuntV2 = HUNT.exit
 
 -- START di window = fitur yang sedang dibuka di menu atas
-UI.connect(UI.startButton.Activated, function()
-    if UI.currentApp == "tree" then
-        TREE.toggleClick() -- menu AUTO TREE: START = clicker
-        return
+-- Menu yang dibuka -> fitur START (GRAPHIC tidak punya fitur sendiri: START = AUTO HUNT)
+function UI.startAppKey()
+    local app = UI.currentApp
+    if app == "farm" or app == "tree" then
+        return app
     end
-    HUNT.toggleApp(UI.currentApp == "farm" and "farm" or "hunt") -- menu GRAPHIC: START = AUTO HUNT
+    return "hunt"
+end
+UI.connect(UI.startButton.Activated, function()
+    HUNT.toggleApp(UI.startAppKey())
 end)
--- STOP di window kecil = hentikan apa pun yang jalan
+-- STOP di window kecil = hentikan apa pun yang jalan (kalau tidak ada: START fitur menu yang dibuka)
 UI.connect(UI.miniStop.Activated, function()
-    HUNT.toggleApp(ST.active and ST.app or UI.currentApp)
+    if TREE.clicking then
+        HUNT.toggleApp("tree")
+    elseif ST.active then
+        HUNT.toggleApp(ST.app)
+    else
+        HUNT.toggleApp(UI.startAppKey())
+    end
 end)
 UI.connect(UI.miniOpen.Activated, function()
     UI.minimize(false)
@@ -6566,7 +6742,8 @@ UI.connect(UIS.InputBegan, function(input, gameProcessed)
         return
     end
     if input.KeyCode == Enum.KeyCode.Zero then
-        HUNT.toggleApp("hunt")
+        -- di menu AUTO TREE (atau clicker sedang jalan): 0 = start/stop clicker
+        HUNT.toggleApp((UI.currentApp == "tree" or TREE.clicking) and "tree" or "hunt")
     elseif input.KeyCode == Enum.KeyCode.Eight then
         HUNT.toggleApp("farm")
     elseif input.KeyCode == Enum.KeyCode.End then
@@ -6585,10 +6762,17 @@ task.spawn(function()
             local hpText = (percent and string.format("HP %d%%", math.floor(percent)) or "HP ?")
                 .. (mana and string.format(" MP %d%%", math.floor(mana)) or "")
             local areaText = AREA.cur and string.format("area %d/%d r%d", AREA.index, #AREA.list, AREA.cur.r) or "tanpa area"
+            local treeView = TREE.clicking or (not ST.active and UI.currentApp == "tree")
+            if treeView then
+                info = TREE.clicking and { "CLICKER JALAN", UI.COL.green } or UI.STATE.idle
+            end
+            local farmView = (ST.active and ST.app == "farm") or (not ST.active and UI.currentApp == "farm")
             UI.stateLabel.Text = info[1]
             UI.stateLabel.TextColor3 = info[2]
-            local farmView = (ST.active and ST.app == "farm") or (not ST.active and UI.currentApp == "farm")
-            if farmView then
+            if treeView then
+                UI.statsLabel.Text = string.format("Clicker | F %dx tiap %s dtk | kunci %s",
+                    math.floor(CFG.treeClickCount), tostring(CFG.treeClickDelay), CFG.treeLock and "ON" or "OFF")
+            elseif farmView then
                 UI.statsLabel.Text = string.format("Panen %d | Tanam %d | Plot %s | %s", FARM.harvests, FARM.plants,
                     FARM.plotName(), FARM.pathText())
             else
@@ -6598,23 +6782,30 @@ task.spawn(function()
             if ST.playerWarn and ST.state == "hunt" then
                 detail = detail .. "\n! " .. ST.playerWarn
             end
+            if treeView then
+                detail = TREE.clickStatus or ""
+            end
             UI.detailLabel.Text = detail
-            local runningHere = ST.active and ST.app == (UI.currentApp == "farm" and "farm" or "hunt")
-            local appName = UI.currentApp == "farm" and "FARM" or "HUNT"
-            if UI.currentApp == "tree" then
+            local startKey = UI.startAppKey()
+            local runningHere = ST.active and ST.app == startKey
+            local appName = startKey == "farm" and "FARM" or "HUNT"
+            if startKey == "tree" then
                 runningHere, appName = TREE.clicking == true, "CLICK"
             end
             UI.startButton.Text = (runningHere and "STOP\n" or "START\n") .. appName
             UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
-            if ST.app == "farm" then
+            if TREE.clicking then
+                UI.miniState.Text = "CLICKER JALAN  |  " .. (TREE.clickStatus or "")
+            elseif ST.app == "farm" then
                 UI.miniState.Text = string.format("%s  |  Panen %d  |  %s", info[1], FARM.harvests, FARM.plotName())
             else
                 UI.miniState.Text = string.format("%s  |  %s  |  Kill %d", info[1], hpText, ST.kills)
             end
             UI.miniState.TextColor3 = info[2]
             UI.miniDetail.Text = detail
-            UI.miniStop.Text = ST.active and "STOP" or "START"
-            UI.miniStop.BackgroundColor3 = ST.active and UI.COL.red or UI.COL.green
+            local anyRunning = ST.active or TREE.clicking
+            UI.miniStop.Text = anyRunning and "STOP" or "START"
+            UI.miniStop.BackgroundColor3 = anyRunning and UI.COL.red or UI.COL.green
 
             -- Tab PEMAIN terbuka: daftar diperbarui tiap 1 detik
             if UI.main.Visible and UI.currentTab == "PEMAIN" and os.clock() >= nextPlayerRefresh then
