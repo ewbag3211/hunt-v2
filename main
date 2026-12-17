@@ -438,6 +438,39 @@ function C.get()
     return nil
 end
 
+-- ---------- PAUSE ----------
+-- Script dijeda sementara (tombol PAUSE di window kecil) supaya kamu bisa kontrol karakter sebentar.
+-- Semua tombol yang ditahan dilepas, gerak/kamera berhenti; tiap tekan tombol, skill, remote,
+-- jalan dan C.wait MENUNGGU sampai LANJUT (waktu tunggu tidak dihitung selama jeda).
+ST.paused = false
+function C.releaseAll()
+    pcall(function()
+        C.holdW(false)
+        for _, key in ipairs({ Enum.KeyCode.W, Enum.KeyCode.LeftShift, CFG.ATTACK_KEY, CFG.ARCHER_SKILL_KEY }) do
+            VIM:SendKeyEvent(false, key, false, game)
+        end
+        local _, root, humanoid = C.get()
+        if humanoid and root then
+            humanoid:Move(Vector3.zero, false)
+            if CFG.walkMoveTo or CFG.farmLockCam then
+                humanoid:MoveTo(root.Position)
+            end
+        end
+    end)
+end
+-- Tahan di sini selama PAUSE. Hasil: lama jeda (detik), 0 kalau tidak sedang jeda
+function C.pauseGate()
+    if not ST.paused then
+        return 0
+    end
+    local started = os.clock()
+    C.releaseAll()
+    while ST.paused and ST.alive do
+        task.wait(0.1)
+    end
+    return os.clock() - started
+end
+
 -- Tunggu sekian detik; false kalau script di-STOP di tengah jalan
 function C.wait(seconds)
     local elapsed = 0
@@ -445,12 +478,17 @@ function C.wait(seconds)
         if not ST.active or not ST.alive then
             return false
         end
-        elapsed += task.wait()
+        if ST.paused then
+            C.pauseGate()
+        else
+            elapsed += task.wait()
+        end
     end
     return ST.active and ST.alive
 end
 
 function C.press(keyCode)
+    C.pauseGate()
     VIM:SendKeyEvent(true, keyCode, false, game)
     task.wait(CFG.HOLD_TIME)
     VIM:SendKeyEvent(false, keyCode, false, game)
@@ -460,6 +498,7 @@ end
 -- quiet = tidak dicetak ke F9 (kecuali gagal), untuk serangan yang diulang terus
 C.remoteWarned = {}
 function C.skillRemote(skillId, level, targetPosition, quiet)
+    C.pauseGate()
     local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
     local combat = remotes and remotes:FindFirstChild("Combat")
     local remote = combat and combat:FindFirstChild("RequestSkill")
@@ -524,7 +563,7 @@ function C.holdW(down)
                 C.moveBound = true
                 RunService:BindToRenderStep("AutoHuntV2Move", Enum.RenderPriority.Character.Value + 1, function()
                     local _, _, humanoid = C.get()
-                    if humanoid and ST.wHeld and C.moveDir then
+                    if humanoid and ST.wHeld and C.moveDir and not ST.paused then
                         humanoid:Move(C.moveDir, false)
                     end
                 end)
@@ -580,6 +619,9 @@ end
 --   * kalau kamera diputar terlalu sering, dicatat di F9 beserta sumbernya
 C.lastAim, C.aimLog = 0, {}
 function C.aim(root, point, source, force)
+    if ST.paused then
+        return
+    end
     local flat = ((point - root.Position) * FLAT).Magnitude
     if flat < CFG.AIM_MIN_DIST then
         return
@@ -616,6 +658,9 @@ end
 -- Hasil: sisa sudut (derajat) antara arah kamera dan arah tujuan
 C.lastSteer, C.steerDir, C.steering = 0, nil, false
 function C.steer(root, point)
+    if ST.paused then
+        return 0
+    end
     local now = os.clock()
     local dt = math.clamp(now - C.lastSteer, 0, 0.1)
     if now - C.lastSteer > 0.5 then
@@ -685,6 +730,9 @@ end
 
 -- Putar BADAN karakter menghadap titik (tanpa kamera), kalau melenceng > FACE_MOB_ANGLE
 function C.faceBody(root, point)
+    if ST.paused then
+        return
+    end
     local want = C.flatDir(root.Position, point)
     if not want then
         return
@@ -1648,6 +1696,7 @@ end
 
 -- 1 langkah jalan (dipanggil tiap frame)
 function WALK.step(walker, root, target, targetPosition)
+    C.pauseGate() -- selama PAUSE berhenti di sini (timer macet di-reset otomatis setelahnya)
     -- Macet lama: STUCK_ALT_TIME detik tidak bergerak STUCK_ALT_MOVE stud walau sudah lompat /
     -- hitung ulang jalur = coba JALUR ALTERNATIF: memutar lewat samping (kanan, berikutnya kiri),
     -- lalu jalur dihitung ulang dari posisi baru.
@@ -2129,6 +2178,7 @@ function DROP.requestPickup(item)
         return false
     end
     return (pcall(function()
+        C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
         remote:FireServer({ pickupId = pickupId })
     end))
 end
@@ -2500,6 +2550,7 @@ end
 
 -- Tekan sebentar (R / 2): ditahan ARCHER_KEY_HOLD supaya terbaca game
 function HUNT.archerTap(keyCode)
+    C.pauseGate()
     VIM:SendKeyEvent(true, keyCode, false, game)
     task.wait(CFG.ARCHER_KEY_HOLD)
     VIM:SendKeyEvent(false, keyCode, false, game)
@@ -3674,11 +3725,15 @@ do
         TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     }, UI.mini)
     UI.miniStop = UI.round(UI.make("TextButton", {
-        Size = UDim2.new(0.5, -14, 0, 28), Position = UDim2.new(0, 10, 1, -36), BackgroundColor3 = UI.COL.red,
+        Size = UDim2.new(1 / 3, -10, 0, 28), Position = UDim2.new(0, 10, 1, -36), BackgroundColor3 = UI.COL.red,
         Text = "STOP", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
     }, UI.mini), 6)
+    UI.miniPause = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(1 / 3, -10, 0, 28), Position = UDim2.new(1 / 3, 5, 1, -36), BackgroundColor3 = UI.COL.orange,
+        Text = "PAUSE", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
+    }, UI.mini), 6)
     UI.miniOpen = UI.round(UI.make("TextButton", {
-        Size = UDim2.new(0.5, -14, 0, 28), Position = UDim2.new(0.5, 4, 1, -36), BackgroundColor3 = UI.COL.blue,
+        Size = UDim2.new(1 / 3, -10, 0, 28), Position = UDim2.new(2 / 3, 0, 1, -36), BackgroundColor3 = UI.COL.blue,
         Text = "BUKA", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 12,
     }, UI.mini), 6)
 end
@@ -4554,6 +4609,7 @@ local function setupFarm()
             return
         end
         pcall(function()
+            C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
             useRemote:FireServer({ slotIndex = slot })
         end)
         FARM.quickSlot = slot
@@ -4575,6 +4631,7 @@ local function setupFarm()
             return true, "Tidak ada soil di plot"
         end
         local ok, err = pcall(function()
+            C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
             harvestRemote:FireServer({ SoilIds = ids })
         end)
         if not ok then
@@ -4608,6 +4665,7 @@ local function setupFarm()
                 break
             end
             if pcall(function()
+                C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
                 plantRemote:FireServer({ SoilId = soilId, SeedId = seed })
             end) then
                 sent += 1
@@ -4656,6 +4714,12 @@ local function setupFarm()
         end
         local lastPosition, lastMove, nextCheck, nextMoveTo = root.Position, os.clock(), 0, 0
         while ST.active and ST.alive and os.clock() < deadline do
+            if ST.paused then
+                local pausedFor = C.pauseGate()
+                deadline += pausedFor
+                lastMove += pausedFor
+                nextMoveTo = 0
+            end
             _, root, humanoid = C.get()
             if not root then
                 break
@@ -5076,6 +5140,7 @@ local function setupFarm()
             end
             if animal.slot and animal.visual.Parent then
                 if pcall(function()
+                    C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
                     collectRemote:FireServer({ SlotId = animal.slot, AnimalUniqueId = animal.id })
                 end) then
                     sent += 1
@@ -5196,6 +5261,7 @@ local function setupFarm()
     end
     local function collectSlot(remote, machine, slot)
         local ok, err = pcall(function()
+            C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
             remote:FireServer(machine, slot)
         end)
         if not ok then
@@ -5274,6 +5340,7 @@ local function setupFarm()
                 task.wait(CFG.prodGap)
             end
             local ok, err = pcall(function()
+                C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
                 startRemote:FireServer(machine, slot, recipe)
             end)
             if ok then
@@ -5837,18 +5904,35 @@ local function setupGraphic()
         end
         return nil
     end
-    -- Script cuaca game bisa menyalakan lagi partikelnya (ganti cuaca): kunci Enabled = false
+    -- Script cuaca game bisa menyalakan lagi partikelnya, atau memunculkan butiran lewat Emit()
+    -- (tetap jalan walau Enabled = false). Jadi partikel cuaca juga dibuat TRANSPARAN TOTAL,
+    -- dan Enabled/Transparency dikunci kalau game mengubahnya lagi.
+    local INVISIBLE = NumberSequence.new(1)
     local weatherLocked = setmetatable({}, { __mode = "k" })
+    local function hideEmitter(object)
+        object.Enabled = false
+        if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail") then
+            object.Transparency = INVISIBLE
+        end
+    end
     local function lockEmitter(object)
         if weatherLocked[object] then
             return
         end
         weatherLocked[object] = true
-        object:GetPropertyChangedSignal("Enabled"):Connect(function()
-            if CFG.gfxWeather and object.Enabled and weatherRoot(object) then
-                object.Enabled = false
+        local function recheck()
+            if CFG.gfxWeather and weatherRoot(object) and saved.weather[object] then
+                local transparent = not (object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail"))
+                    or object.Transparency == INVISIBLE
+                if object.Enabled or not transparent then
+                    hideEmitter(object)
+                end
             end
-        end)
+        end
+        object:GetPropertyChangedSignal("Enabled"):Connect(recheck)
+        if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail") then
+            object:GetPropertyChangedSignal("Transparency"):Connect(recheck)
+        end
     end
     local function weatherOne(object, off)
         if not weatherRoot(object) or ours(object) then
@@ -5858,9 +5942,13 @@ local function setupGraphic()
             if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail")
                 or object:IsA("Smoke") or object:IsA("Fire") or object:IsA("Sparkles") then
                 if saved.weather[object] == nil then
-                    saved.weather[object] = { kind = "enabled", value = object.Enabled }
+                    local data = { kind = "enabled", value = object.Enabled }
+                    if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail") then
+                        data.transparency = object.Transparency
+                    end
+                    saved.weather[object] = data
                 end
-                object.Enabled = false
+                hideEmitter(object)
                 lockEmitter(object)
             elseif object:IsA("BasePart") then
                 if saved.weather[object] == nil then
@@ -5879,6 +5967,10 @@ local function setupGraphic()
             local data = saved.weather[object]
             if data then
                 if data.kind == "enabled" then
+                    saved.weather[object] = nil -- lepas kunci dulu sebelum dikembalikan
+                    if data.transparency then
+                        object.Transparency = data.transparency
+                    end
                     object.Enabled = data.value
                 elseif data.kind == "part" then
                     object.LocalTransparencyModifier = 0
@@ -5926,8 +6018,25 @@ local function setupGraphic()
     end
     -- CEK CUACA: daftar semua objek & script bernama mirip cuaca (F9 + salin)
     function GFX.scanWeather()
-        local lines = { "[Auto Hunt V2] CEK CUACA:" }
+        local lines = { "[Auto Hunt V2] CEK CUACA: (toggle MATIKAN CUACA " .. (CFG.gfxWeather and "ON" or "OFF") .. ")" }
         local count = 0
+        -- Isi kamera (hujan/salju ikut kamera): status tiap partikel
+        local camera = workspace.CurrentCamera
+        table.insert(lines, "  -- ISI KAMERA (" .. (camera and camera:GetFullName() or "?") .. "):")
+        for _, object in ipairs(camera and camera:GetDescendants() or {}) do
+            local extra = ""
+            if object:IsA("ParticleEmitter") then
+                extra = string.format(" Enabled=%s Rate=%s Transp=%.2f", tostring(object.Enabled), tostring(object.Rate),
+                    object.Transparency.Keypoints[1].Value)
+            elseif object:IsA("BasePart") then
+                extra = string.format(" Transp=%.2f", object.Transparency)
+            elseif object:IsA("Beam") or object:IsA("Trail") then
+                extra = " Enabled=" .. tostring(object.Enabled)
+            end
+            table.insert(lines, string.format("    %s (%s)%s%s", object:GetFullName(), object.ClassName, extra,
+                saved.weather[object] and " [DIMATIKAN SCRIPT]" or ""))
+        end
+        table.insert(lines, "  -- NAMA MIRIP CUACA:")
         local roots = { workspace, Lighting, game:GetService("ReplicatedStorage"), game:GetService("SoundService") }
         local playerScripts = player:FindFirstChildOfClass("PlayerScripts")
         local playerGui = player:FindFirstChildOfClass("PlayerGui")
@@ -6222,6 +6331,17 @@ local function setupTree()
         end
         return TREE.clicking and ST.alive
     end
+    -- PAUSE: lepas kunci kamera & karakter selama jeda, pasang lagi saat LANJUT
+    function TREE.pauseLock(paused)
+        if not TREE.clicking then
+            return
+        end
+        if paused then
+            lockOff()
+        else
+            lockOn()
+        end
+    end
     function TREE.startClick()
         if TREE.clicking then
             return
@@ -6393,6 +6513,7 @@ local function setupTree()
                     return
                 end
                 pcall(function()
+                    C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
                     remote:FireServer({
                         inventorySlot = slot,
                         quantity = math.floor(CFG.treeDropQty),
@@ -6651,11 +6772,32 @@ end
 
 -- START / STOP satu fitur. Hanya 1 fitur boleh jalan (sama-sama menggerakkan karakter):
 -- START fitur lain saat satu jalan = yang jalan dihentikan dulu.
+-- PAUSE / LANJUT (window kecil)
+function HUNT.setPaused(on)
+    if on and not (ST.active or TREE.clicking or TREE.dropping) then
+        setStatus("Tidak ada yang jalan, tidak perlu pause")
+        return
+    end
+    ST.paused = on
+    if TREE.pauseLock then
+        pcall(TREE.pauseLock, on) -- clicker: lepas / pasang lagi kunci kamera & karakter
+    end
+    if on then
+        C.releaseAll()
+        print("[Auto Hunt V2] PAUSE: script dijeda, karakter bebas dikontrol")
+    else
+        print("[Auto Hunt V2] LANJUT")
+    end
+end
+
 function HUNT.toggleApp(app)
     if os.clock() - ST.lastToggle < 0.6 then
         return -- anti dobel klik
     end
     ST.lastToggle = os.clock()
+    if ST.paused then
+        HUNT.setPaused(false) -- START / STOP apa pun = jeda selesai
+    end
     -- AUTO TREE (clicker): juga cuma boleh jalan sendiri
     if app == "tree" then
         if TREE.clicking then
@@ -6692,6 +6834,7 @@ function HUNT.toggle()
 end
 
 function HUNT.exit()
+    ST.paused = false
     if TREE.stopClick then
         pcall(TREE.stopClick) -- lepas kunci kamera & karakter
     end
@@ -6729,6 +6872,9 @@ UI.connect(UI.miniStop.Activated, function()
     else
         HUNT.toggleApp(UI.startAppKey())
     end
+end)
+UI.connect(UI.miniPause.Activated, function()
+    HUNT.setPaused(not ST.paused)
 end)
 UI.connect(UI.miniOpen.Activated, function()
     UI.minimize(false)
@@ -6806,6 +6952,18 @@ task.spawn(function()
             local anyRunning = ST.active or TREE.clicking
             UI.miniStop.Text = anyRunning and "STOP" or "START"
             UI.miniStop.BackgroundColor3 = anyRunning and UI.COL.red or UI.COL.green
+            if ST.paused and not (ST.active or TREE.clicking or TREE.dropping) then
+                ST.paused = false -- semua sudah berhenti: jeda otomatis selesai
+            end
+            UI.miniPause.Text = ST.paused and "LANJUT" or "PAUSE"
+            UI.miniPause.BackgroundColor3 = ST.paused and UI.COL.green or UI.COL.orange
+            if ST.paused then
+                UI.miniState.Text = "DIJEDA (PAUSE)"
+                UI.miniState.TextColor3 = UI.COL.orange
+                UI.miniDetail.Text = "Karakter bebas kamu kontrol. Tekan LANJUT untuk meneruskan."
+                UI.stateLabel.Text = "DIJEDA (PAUSE)"
+                UI.stateLabel.TextColor3 = UI.COL.orange
+            end
 
             -- Tab PEMAIN terbuka: daftar diperbarui tiap 1 detik
             if UI.main.Visible and UI.currentTab == "PEMAIN" and os.clock() >= nextPlayerRefresh then
