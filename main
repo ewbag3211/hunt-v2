@@ -271,6 +271,7 @@ local CFG = {
     webhookAuto = false,     -- WEBHOOK: update otomatis
     webhookEvery = 2,        -- WEBHOOK: tiap ... menit
     storageAutoCheck = true, -- STORAGE: cek isi semua chest otomatis saat script dimuat   -- menu yang langsung terbuka saat script dimuat (SAVE > DEFAULT MENU)
+    storageDropCount = 5,  -- STORAGE > DROP: berapa tumpukan 99 yang di-drop
     storageCap = 20,       -- STORAGE: kapasitas slot per chest (Capacity: x/20)
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
@@ -358,7 +359,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -7091,6 +7092,51 @@ local function setupStorage()
         return STO.status
     end
 
+    -- DROP: buang [storageDropCount] slot tas yang isinya 99 (item & kategori dari bagian ITEM)
+    -- lewat Remotes.Inventory.RequestDropItem { inventorySlot, quantity, itemId, category }
+    function STO.dropFull()
+        if STO.running then
+            return
+        end
+        local item, category = itemSetting()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local inventory = remotes and remotes:FindFirstChild("Inventory")
+        local drop = inventory and inventory:FindFirstChild("RequestDropItem")
+        if not drop or item == "" then
+            STO.status = not drop and "Remote Inventory.RequestDropItem tidak ditemukan" or "Isi item dulu"
+            return
+        end
+        local slots = {}
+        for _, entry in ipairs(STO.readBag(category)) do
+            if entry.count >= FULL_STACK and (entry.itemId == nil or entry.itemId == item) then
+                table.insert(slots, entry.slot)
+            end
+        end
+        if #slots == 0 then
+            STO.status = "Tidak ada slot tas berisi 99 (buka tas sekali dulu supaya terbaca)"
+            return
+        end
+        local want = math.floor(CFG.storageDropCount)
+        STO.running = true
+        local dropped = 0
+        for _, slot in ipairs(slots) do
+            if dropped >= want or not STO.running or not ST.alive then
+                break
+            end
+            C.pauseGate()
+            pcall(function()
+                drop:FireServer({ inventorySlot = slot, quantity = FULL_STACK, itemId = item, category = category })
+            end)
+            dropped += 1
+            STO.status = string.format("DROP slot tas %d (%d/%d)", slot, dropped, want)
+            gap()
+        end
+        STO.status = string.format("DROP selesai: %d tumpukan %s x99%s | %s", dropped, item,
+            dropped < want and string.format(" (cuma ada %d tumpukan 99)", #slots) or "", os.date("%H:%M:%S"))
+        print("[Auto Hunt V2] " .. STO.status)
+        STO.running = false
+    end
+
     -- ==========================================================
     -- MENU STORAGE (rapi): CHEST | ITEM | TARIK & SIMPAN | AUTO
     -- ==========================================================
@@ -7232,6 +7278,18 @@ local function setupStorage()
     }, 34)
     STO.info = UI.info(page, 44)
 
+    -- DROP
+    UI.section(page, "DROP (hanya tumpukan 99)")
+    UI.field(page, "storageDropCount", "Jumlah tumpukan 99 yang di-drop")
+    local dropButton = UI.button(page, "DROP SEKARANG", UI.COL.orange, function()
+        if STO.running then
+            STO.running = false
+            STO.status = "Dihentikan"
+        else
+            task.spawn(STO.dropFull)
+        end
+    end)
+
     -- 4. AUTO
     UI.section(page, "AUTO")
     UI.toggle(page, function()
@@ -7267,6 +7325,8 @@ local function setupStorage()
                     and string.format(" | auto %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
                 actionRow[1].Text = STO.running and "STOP" or "TAKE ALL"
                 actionRow[1].BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
+                dropButton.Text = STO.running and "STOP" or "DROP SEKARANG"
+                dropButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.orange
                 actionRow[2].Text = STO.running and "STOP" or "STORE ALL"
                 actionRow[2].BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
             end
