@@ -6844,12 +6844,170 @@ local function setupStorage()
     end
     local addId = STO.addId
 
-    -- ---------- MENU ----------
+    -- ==========================================================
+    -- TAKE ALL / STORE ALL (pakai data isi chest dari Sync + isi tas dari GUI)
+    -- ==========================================================
+    local FULL_STACK = 99
+    -- Kapasitas tas dari GUI: "Capacity: 30/45" -> used, max (nil kalau belum terbaca)
+    function STO.bagCapacity()
+        local playerGui = player:FindFirstChildOfClass("PlayerGui")
+        local panel = playerGui and playerGui:FindFirstChild("BackpackPanel", true)
+        local label = panel and panel:FindFirstChild("CapacityLabel", true)
+        local used, max = label and label.Text:match("(%d+)%s*/%s*(%d+)")
+        return tonumber(used), tonumber(max)
+    end
+    local function moveRemote()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Storage")
+        return folder and folder:FindFirstChild("RequestMove")
+    end
+    local function itemSetting()
+        return tostring(CFG.storageItem):match("^%s*(.-)%s*$"), tostring(CFG.storageCategory):match("^%s*(.-)%s*$")
+    end
+    local function gap()
+        local untilTime = os.clock() + math.max(CFG.storageGap, 0.2)
+        while STO.running and ST.alive and os.clock() < untilTime do
+            task.wait(0.1)
+        end
+    end
+    -- Pastikan isi semua chest diketahui (yang belum pernah terbaca dibuka dulu)
+    local function ensureContents()
+        for _, id in ipairs(idList()) do
+            if not STO.running then
+                return
+            end
+            if not STO.contents[id] then
+                STO.status = "Cek isi " .. (STO.nameOf[id] or id) .. "..."
+                STO.openAndWait(id)
+            end
+        end
+    end
+
+    -- TAKE ALL: dari SEMUA chest ambil slot berisi [item] yang jumlahnya 99, sampai tas penuh
+    function STO.takeAll()
+        if STO.running then
+            return
+        end
+        local item = itemSetting()
+        local move = moveRemote()
+        if not move or item == "" then
+            STO.status = not move and "Remote Storage.RequestMove tidak ditemukan" or "Isi item dulu"
+            return
+        end
+        STO.running = true
+        ensureContents()
+        local used, max = STO.bagCapacity()
+        local free = (used and max) and (max - used) or math.huge
+        local taken = 0
+        for _, id in ipairs(idList()) do
+            if free <= 0 or not STO.running or not ST.alive then
+                break
+            end
+            local content = STO.contents[id]
+            local changed = false
+            for _, entry in ipairs(content and content.slots or {}) do
+                if free <= 0 or not STO.running or not ST.alive then
+                    break
+                end
+                if entry.itemId == item and entry.quantity >= FULL_STACK then
+                    C.pauseGate()
+                    pcall(function()
+                        move:FireServer({
+                            sourceSlot = entry.slot,
+                            fromStorage = true,
+                            category = entry.category,
+                            slotId = id,
+                            itemId = item,
+                        })
+                    end)
+                    taken += 1
+                    free -= 1
+                    changed = true
+                    STO.status = string.format("TAKE %s slot %s (%d diambil%s)", STO.nameOf[id] or id, tostring(entry.slot),
+                        taken, free ~= math.huge and string.format(", tas sisa %d", free) or "")
+                    gap()
+                end
+            end
+            if changed and STO.running then
+                STO.openAndWait(id) -- perbarui isi chest ini
+            end
+        end
+        STO.status = string.format("TAKE ALL selesai: %d slot %s diambil%s | %s", taken, item,
+            free <= 0 and " (tas penuh)" or "", os.date("%H:%M:%S"))
+        print("[Auto Hunt V2] " .. STO.status)
+        STO.running = false
+    end
+
+    -- STORE ALL: semua slot tas yang isinya 99 dikirim ke chest yang belum penuh (berurutan)
+    function STO.storeAll()
+        if STO.running then
+            return
+        end
+        local item, category = itemSetting()
+        local move = moveRemote()
+        if not move or item == "" then
+            STO.status = not move and "Remote Storage.RequestMove tidak ditemukan" or "Isi item dulu"
+            return
+        end
+        local sources = {}
+        for _, entry in ipairs(STO.readBag(category)) do
+            if entry.count >= FULL_STACK and (entry.itemId == nil or entry.itemId == item) then
+                table.insert(sources, entry.slot)
+            end
+        end
+        if #sources == 0 then
+            STO.status = "Tidak ada slot tas berisi 99 (buka tas sekali dulu supaya terbaca)"
+            return
+        end
+        STO.running = true
+        ensureContents()
+        local index, sent = 1, 0
+        for _, id in ipairs(idList()) do
+            if index > #sources or not STO.running or not ST.alive then
+                break
+            end
+            local content = STO.contents[id]
+            local free = content and (STO.cap(id) - content.used) or 0
+            local changed = false
+            while free > 0 and index <= #sources and STO.running and ST.alive do
+                C.pauseGate()
+                local slot = sources[index]
+                pcall(function()
+                    move:FireServer({
+                        sourceSlot = slot,
+                        fromStorage = false,
+                        category = category,
+                        quantity = FULL_STACK,
+                        slotId = id,
+                        itemId = item,
+                    })
+                end)
+                sent += 1
+                free -= 1
+                index += 1
+                changed = true
+                STO.status = string.format("STORE slot tas %d > %s (chest sisa %d)", slot, STO.nameOf[id] or id, free)
+                gap()
+            end
+            if changed and STO.running then
+                STO.openAndWait(id)
+            end
+        end
+        local leftover = #sources - index + 1
+        STO.status = string.format("STORE ALL selesai: %d slot dikirim%s | %s", sent,
+            leftover > 0 and string.format(", %d tidak muat (semua chest penuh)", leftover) or "", os.date("%H:%M:%S"))
+        print("[Auto Hunt V2] " .. STO.status)
+        STO.running = false
+    end
+
+    -- ==========================================================
+    -- MENU STORAGE (rapi): CHEST | ITEM | TARIK & SIMPAN | AUTO
+    -- ==========================================================
     UI.buildApp = "farm"
     local page = UI.page("STORAGE", 6)
-    UI.section(page, "STORAGE (beda tiap akun)")
-    UI.note(page, "SCAN STORAGE = cari Wooden Trunk / Mimic Chest / Rune Chest di plot-mu, id otomatis masuk. "
-        .. "Pilih storage lewat dropdown.", 30)
+
+    -- 1. CHEST
+    UI.section(page, "CHEST (8 storage per akun, isi terbaca otomatis)")
     local dropdown, idsFrame
     local row = UI.buttonRow(page, {
         { "SCAN STORAGE", UI.COL.purple, function()
@@ -6861,47 +7019,6 @@ local function setupStorage()
         end },
     })
     local dropButton = row[2]
-    -- OPEN CHEST: buka storage yang sedang dipilih (Remotes.Storage.RequestOpen { slotId }) untuk dicek
-    UI.button(page, "CEK PROPERTIES CHEST (yang dipilih, F9 + salin)", UI.COL.gray, function()
-        STO.dumpChest()
-    end)
-    local recordRow = UI.buttonRow(page, {
-        { "REKAM INVENTORY (lalu utak-atik tas)", UI.COL.orange, function()
-            if STO.recording then
-                STO.stopRecord()
-            else
-                STO.startRecord()
-            end
-        end },
-    })
-    STO.recordButton = recordRow[1]
-    UI.buttonRow(page, {
-        { "CEK ISI STORAGE", UI.COL.purple, function()
-            STO.peek()
-        end },
-        { "CEK TAS", UI.COL.purple, function()
-            STO.dumpBag()
-        end },
-    })
-    UI.button(page, "OPEN CHEST (storage yang dipilih)", UI.COL.blue, function()
-        local id = tostring(CFG.storageSel or "")
-        if id == "" then
-            setStatus("Pilih storage dulu")
-            return
-        end
-        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-        local folder = remotes and remotes:FindFirstChild("Storage")
-        local event = folder and folder:FindFirstChild("RequestOpen")
-        if not event then
-            setStatus("Remote Storage.RequestOpen tidak ditemukan")
-            return
-        end
-        local ok, err = pcall(function()
-            event:FireServer({ slotId = id })
-        end)
-        setStatus(ok and ("Buka storage " .. id) or ("Gagal buka storage: " .. tostring(err)))
-    end)
-    -- Isi dropdown (tersembunyi sampai tombol STORAGE ditekan)
     dropdown = UI.list(page)
     dropdown.Visible = false
     idsFrame = UI.list(dropdown)
@@ -6910,29 +7027,38 @@ local function setupStorage()
         local list = idList()
         local sel = tostring(CFG.storageSel or "")
         local selLabel = STO.nameOf[sel] or STO.typeOf[sel]
-        dropButton.Text = string.format("STORAGE: %s %s %s", sel == "" and "-"
-            or (selLabel and string.format("%s (%s)", selLabel, sel) or sel), sel ~= "" and STO.usageText(sel) or "",
+        local totalUsed, totalCap, known = 0, 0, 0
+        for _, id in ipairs(list) do
+            if STO.contents[id] then
+                known += 1
+                totalUsed += STO.contents[id].used
+                totalCap += STO.cap(id)
+            end
+        end
+        dropButton.Text = string.format("%d CHEST | terisi %d/%d slot %s", #list, totalUsed, totalCap,
             dropdown.Visible and "^" or "v")
         UI.clearList(idsFrame)
         if #list == 0 then
-            UI.listRow(idsFrame, "Belum ada storage id (tekan SCAN STORAGE)", UI.COL.dim, {})
+            UI.listRow(idsFrame, "Belum ada chest (tekan SCAN STORAGE)", UI.COL.dim, {})
             return
         end
         for index, id in ipairs(list) do
             local selected = sel == id
-            local label = STO.nameOf[id] or STO.typeOf[id]
             local content = STO.contents[id]
             local full = content and content.used >= STO.cap(id)
-            UI.listRow(idsFrame, string.format("%s%s | %s", selected and "> " or "",
-                label and string.format("%s  (id %s)", label, id) or ("id " .. id), STO.usageText(id)),
+            local label = STO.nameOf[id] or STO.typeOf[id]
+            local corn = content and content.items[tostring(CFG.storageItem)]
+            UI.listRow(idsFrame, string.format("%s%s | %s%s", selected and "> " or "",
+                label and string.format("%s (%s)", label, id) or ("id " .. id), STO.usageText(id),
+                corn and string.format(" | %s %d", tostring(CFG.storageItem):gsub("^Harvest_", ""), corn) or ""),
                 selected and UI.COL.green or (full and Color3.fromRGB(255, 130, 130) or UI.COL.text),
                 {
-                    { selected and "DIPAKAI" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
+                    { "BUKA", UI.COL.blue, function()
                         CFG.storageSel = id
                         SET.save()
-                        dropdown.Visible = false -- tutup setelah memilih
+                        task.spawn(STO.openAndWait, id)
                         refreshIds()
-                    end, 64 },
+                    end, 50 },
                     { "X", UI.COL.red, function()
                         local now = idList()
                         table.remove(now, index)
@@ -6943,6 +7069,9 @@ local function setupStorage()
                         refreshIds()
                     end, 30 },
                 }, index)
+        end
+        if selLabel then
+            dropButton.Text = dropButton.Text
         end
     end
     UI.button(dropdown, "+ TAMBAH MANUAL", UI.COL.green, function()
@@ -6959,23 +7088,18 @@ local function setupStorage()
         refreshIds()
     end)
     UI.buttonRow(page, {
-        { "SCAN SEMUA WORKSPACE", UI.COL.orange, function()
-            STO.status = "Scan semua workspace... (tunggu sebentar)"
-            task.spawn(STO.scanAll)
-        end },
-        { "COPY LIST", UI.COL.blue, function()
-            if STO.allText == "" then
-                setStatus("SCAN SEMUA WORKSPACE dulu")
-                return
+        { "CEK SEMUA CHEST", UI.COL.purple, function()
+            if not STO.running then
+                task.spawn(STO.checkAll)
             end
-            pcall(function()
-                setclipboard(STO.allText)
-            end)
-            setStatus(string.format("List disalin (%d karakter)", #STO.allText))
+        end },
+        { "CEK TAS", UI.COL.purple, function()
+            STO.dumpBag()
         end },
     })
 
-    UI.section(page, "AMBIL DARI STORAGE (storage > inventory)")
+    -- 2. ITEM
+    UI.section(page, "ITEM")
     local function textSetting(key, placeholder, label)
         UI.note(page, label, 18)
         local box = UI.textBox(page, placeholder)
@@ -6987,96 +7111,77 @@ local function setupStorage()
                 SET.save()
             end
             box.Text = tostring(CFG[key])
+            refreshIds()
         end)
     end
     textSetting("storageItem", "itemId, misal Harvest_Corn", "Item:")
     textSetting("storageCategory", "kategori, misal Material", "Kategori:")
-    UI.field(page, "storageFrom", "Slot storage dari")
-    UI.field(page, "storageTo", "Slot storage sampai")
     UI.field(page, "storageGap", "Jeda per slot (dtk)")
-    local takeButton = UI.button(page, "AMBIL SEKARANG", UI.COL.green, function()
-        if STO.running then
-            STO.running = false
-            STO.status = "Dihentikan"
-        else
-            task.spawn(STO.take)
-        end
-    end)
-    UI.toggle(page, function()
-        return "AUTO TAKE STORAGE: " .. (CFG.storageAuto and "ON" or "OFF"), CFG.storageAuto and UI.COL.green or UI.COL.gray
-    end, function()
-        CFG.storageAuto = not CFG.storageAuto
-        STO.nextAuto = 0 -- langsung jalan saat dinyalakan
-    end)
-    UI.field(page, "storageEvery", "AUTO: ulang tiap ... menit")
 
-    UI.section(page, "SIMPAN KE STORAGE (inventory > storage)")
-    UI.note(page, "Pakai item, kategori, jeda & storage yang dipilih di atas. Slot inventory = mulai .. mulai + jumlah - 1.", 30)
-    UI.field(page, "storageDepFrom", "Slot inventory mulai")
-    UI.field(page, "storageDepCount", "Jumlah slot")
-    UI.field(page, "storageDepQty", "Quantity per slot")
-    UI.field(page, "storageCap", "Kapasitas slot per chest")
+    -- 3. TARIK & SIMPAN
+    UI.section(page, "TARIK & SIMPAN (hanya tumpukan 99)")
+    UI.note(page, "TAKE ALL = semua chest > tas (berhenti saat tas penuh). STORE ALL = tas > chest yang belum penuh.", 30)
+    local actionRow = UI.buttonRow(page, {
+        { "TAKE ALL", UI.COL.green, function()
+            if STO.running then
+                STO.running = false
+                STO.status = "Dihentikan"
+            else
+                task.spawn(STO.takeAll)
+            end
+        end },
+        { "STORE ALL", UI.COL.blue, function()
+            if STO.running then
+                STO.running = false
+                STO.status = "Dihentikan"
+            else
+                task.spawn(STO.storeAll)
+            end
+        end },
+    }, 34)
+    STO.info = UI.info(page, 44)
+
+    -- 4. AUTO
+    UI.section(page, "AUTO")
     UI.toggle(page, function()
         return "CEK ISI SEMUA CHEST SAAT SCRIPT DIMUAT: " .. (CFG.storageAutoCheck and "ON" or "OFF"),
             CFG.storageAutoCheck and UI.COL.green or UI.COL.gray
     end, function()
         CFG.storageAutoCheck = not CFG.storageAutoCheck
     end)
-    UI.buttonRow(page, {
-        { "CEK SEMUA STORAGE", UI.COL.purple, function()
-            if not STO.running then
-                task.spawn(STO.checkAll)
-            end
-        end },
-        { "STORE (ke yang belum penuh)", UI.COL.green, function()
-            if STO.running then
-                STO.running = false
-                STO.status = "Dihentikan"
-            else
-                task.spawn(STO.store)
-            end
-        end },
-    })
-    UI.note(page, "SIMPAN SEKARANG di bawah = semua ke 1 storage yang dipilih (tanpa cek penuh).", 18)
-    local depositButton = UI.button(page, "SIMPAN SEKARANG", UI.COL.blue, function()
-        if STO.running then
-            STO.running = false
-            STO.status = "Dihentikan"
-        else
-            task.spawn(STO.deposit)
-        end
+    UI.toggle(page, function()
+        return "AUTO TAKE ALL: " .. (CFG.storageAuto and "ON" or "OFF"), CFG.storageAuto and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.storageAuto = not CFG.storageAuto
+        STO.nextAuto = 0
     end)
-    STO.info = UI.info(page, 40)
+    UI.field(page, "storageEvery", "AUTO TAKE: ulang tiap ... menit")
     UI.buildApp = "hunt"
     STO.refreshIds = refreshIds
     refreshIds()
 
-    -- AUTO TAKE + status (status hanya diperbarui saat tab STORAGE terbuka)
+    -- AUTO TAKE ALL + status (status hanya diperbarui saat tab STORAGE terbuka)
     STO.nextAuto = 0
     task.spawn(function()
         while ST.alive do
             if CFG.storageAuto and not STO.running and not ST.paused and os.clock() >= STO.nextAuto then
                 STO.nextAuto = os.clock() + math.max(CFG.storageEvery, 0.5) * 60
-                task.spawn(STO.take)
+                task.spawn(STO.takeAll)
             end
             if UI.currentTab == "STORAGE" then
+                local used, max = STO.bagCapacity()
                 local wait = CFG.storageAuto and math.max(0, STO.nextAuto - os.clock()) or nil
-                STO.info.Text = STO.status .. (wait and not STO.running
-                    and string.format("\nAuto berikutnya %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
-                takeButton.Text = STO.running and "STOP" or "AMBIL SEKARANG"
-                takeButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
-                STO.recordButton.Text = STO.recording and string.format("STOP & SALIN (%d data masuk)", STO.recCount or 0)
-                    or "REKAM INVENTORY (lalu utak-atik tas)"
-                STO.recordButton.BackgroundColor3 = STO.recording and UI.COL.red or UI.COL.orange
-                depositButton.Text = STO.running and "STOP" or "SIMPAN SEKARANG"
-                depositButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
+                STO.info.Text = STO.status .. "\nTas: " .. (used and string.format("%d/%d", used, max) or "? (buka tas sekali)")
+                    .. (wait and not STO.running
+                    and string.format(" | auto %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
+                actionRow[1].Text = STO.running and "STOP" or "TAKE ALL"
+                actionRow[1].BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
+                actionRow[2].Text = STO.running and "STOP" or "STORE ALL"
+                actionRow[2].BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
             end
             task.wait(0.5)
         end
         STO.running = false
-        if STO.recording then
-            STO.stopRecord()
-        end
     end)
 end
 setupStorage()
