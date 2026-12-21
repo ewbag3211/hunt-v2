@@ -170,6 +170,8 @@ local CFG = {
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
     treeAutoChop = true,
+    treeChopRemote = true, -- AUTO CHOP: selama menebang panggil Combat.RequestMeleeHitObject terus
+    treeChopGap = 0.5,     -- AUTO CHOP: jeda remote hit (detik); device lemah / aman: besarkan
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
@@ -357,7 +359,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, treeChopGap = { min = 0.1, max = 10 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -373,7 +375,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "treeChopRemote", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8297,11 +8299,60 @@ local function setupTree()
     end
     -- AUTO CHOP: tiap 0.3 dtk cek tombol. "Chop" -> tekan F sekali, lalu tunggu labelnya berubah
     -- (maks 3 dtk) sebelum boleh menekan lagi. "Stop Chopping" / tidak ada tombol -> diam.
+    -- Posisi pukulan: pohon terdekat dari karakter (daftar Tree - 1..N, cadangan: EnchantedTree di workspace)
+    -- Posisi pukulan: model EnchantedTree terdekat di workspace (pohon asli), titik di sisi yang
+    -- menghadap karakter. Cadangan: posisi karakter sekarang digeser ke arah pohon daftar Tree - N.
+    local function hitPosition()
+        local _, root = C.get()
+        if not root then
+            return nil
+        end
+        local best, bestDistance = nil, 25
+        local maps = workspace:FindFirstChild("Maps")
+        local vegetation = maps and maps:FindFirstChild("Vegetation")
+        local folder = vegetation and vegetation:FindFirstChild("Trees")
+        for _, model in ipairs(folder and folder:GetChildren() or {}) do
+            if model.Name:sub(1, 13) == "EnchantedTree" and not model.Name:find("_Trunk", 1, true) then
+                local ok, position = pcall(function()
+                    return model:IsA("Model") and model:GetPivot().Position or model:IsA("BasePart") and model.Position
+                end)
+                if ok and position then
+                    local distance = ((position - root.Position) * Vector3.new(1, 0, 1)).Magnitude
+                    if distance < bestDistance then
+                        best, bestDistance = position, distance
+                    end
+                end
+            end
+        end
+        if best then
+            local flat = Vector3.new(root.Position.X - best.X, 0, root.Position.Z - best.Z)
+            local side = flat.Magnitude > 0.1 and flat.Unit or Vector3.zero
+            return Vector3.new(best.X, root.Position.Y - 2, best.Z) + side * 1.5
+        end
+        -- Cadangan: 2 stud di depan karakter, setinggi pinggang
+        return root.Position + root.CFrame.LookVector * 2 - Vector3.new(0, 2, 0)
+    end
+    local function hitRemote()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local combat = remotes and remotes:FindFirstChild("Combat")
+        return combat and combat:FindFirstChild("RequestMeleeHitObject")
+    end
     local function autoChopLoop()
-        local chops, nextPress = 0, 0
+        local chops, nextPress, hits, nextHit = 0, 0, 0, 0
         while TREE.clicking and ST.alive do
             C.pauseGate()
             local state = TREE.chopState()
+            -- Sedang menebang + mode remote: pukul lewat remote tiap treeChopGap detik
+            if state == "chopping" and CFG.treeChopRemote and os.clock() >= nextHit then
+                local remote, position = hitRemote(), hitPosition()
+                if remote and position then
+                    pcall(function()
+                        remote:FireServer({ normal = Vector3.new(0, 1, 0), vfxType = "LightHitObject", position = position })
+                    end)
+                    hits += 1
+                end
+                nextHit = os.clock() + math.max(CFG.treeChopGap, 0.1)
+            end
             if state == "chop" and os.clock() >= nextPress then
                 C.press(Enum.KeyCode.F)
                 chops += 1
@@ -8309,11 +8360,15 @@ local function setupTree()
                 TREE.clickStatus = string.format("Chop ditekan (%dx)", chops)
             elseif state == "chopping" then
                 nextPress = os.clock() + 0.6 -- setelah selesai, beri jeda sebentar sebelum Chop lagi
-                TREE.clickStatus = string.format("Sedang menebang... (%dx chop)", chops)
+                TREE.clickStatus = string.format("Sedang menebang... (%dx chop, %d hit remote)", chops, hits)
             elseif state == nil then
                 TREE.clickStatus = string.format("Menunggu tombol Chop (%dx chop)", chops)
             end
-            task.wait(math.max(CFG.treeChopCheck, 0.1))
+            local waitTime = math.max(CFG.treeChopCheck, 0.1)
+            if state == "chopping" and CFG.treeChopRemote then
+                waitTime = math.min(waitTime, math.max(CFG.treeChopGap, 0.1)) -- jangan telat dari jeda hit
+            end
+            task.wait(waitTime)
         end
     end
     function TREE.startClick()
@@ -8355,6 +8410,7 @@ local function setupTree()
     for index, position in ipairs(FIXED_TREES) do
         trees[index] = { name = "Tree - " .. index, position = position }
     end
+    TREE.fixedTrees = trees
 
     -- Pemain lain dalam treePlayerRadius dari posisi -> daftar nama (terdekat dulu)
     local function peopleNear(position)
@@ -8392,6 +8448,13 @@ local function setupTree()
     UI.section(page, "AUTO CHOP")
     UI.note(page, "Tekan F hanya saat tombol 'Chop' muncul, diam saat 'Stop Chopping'. START kiri bawah = start/stop.", 30)
     UI.field(page, "treeChopCheck", "Cek tombol Chop tiap ... dtk (device lemah: 1-2)")
+    UI.toggle(page, function()
+        return "PUKUL LEWAT REMOTE saat menebang: " .. (CFG.treeChopRemote and "ON" or "OFF"),
+            CFG.treeChopRemote and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.treeChopRemote = not CFG.treeChopRemote
+    end)
+    UI.field(page, "treeChopGap", "Jeda pukulan remote (dtk)")
     UI.toggle(page, function()
         return "KUNCI KAMERA & KARAKTER: " .. (CFG.treeLock and "ON" or "OFF"), CFG.treeLock and UI.COL.green or UI.COL.gray
     end, function()
