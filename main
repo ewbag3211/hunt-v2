@@ -169,6 +169,7 @@ local CFG = {
     -- ===== AUTO TREE =====
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
+    treeTpPlayer = "madzzen2022", -- ENCHANT: tombol TP ke pemain ini (akun storage)
     treeAutoChop = true,
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
@@ -373,7 +374,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8428,6 +8429,42 @@ local function setupTree()
             copyText(string.format("%.1f, %.1f, %.1f", position.X, position.Y, position.Z), "Posisi aku")
         end },
     })
+    -- TP KE PEMAIN (mis. akun storage): ambil posisi karakternya sekarang lalu teleport ke sana.
+    -- Hanya bisa kalau pemain itu ada di SERVER YANG SAMA.
+    UI.section(page, "TP KE PEMAIN")
+    local tpBox = UI.textBox(page, "username, misal madzzen2022")
+    tpBox.Text = tostring(CFG.treeTpPlayer or "")
+    UI.connect(tpBox.FocusLost, function()
+        local name = tpBox.Text:match("^%s*(.-)%s*$")
+        if name ~= "" then
+            CFG.treeTpPlayer = name
+            SET.save()
+        end
+        tpBox.Text = tostring(CFG.treeTpPlayer)
+    end)
+    UI.button(page, "TP KE PEMAIN INI", UI.COL.purple, function()
+        local name = tostring(CFG.treeTpPlayer or ""):lower()
+        local target = nil
+        for _, other in ipairs(Players:GetPlayers()) do
+            if other.Name:lower() == name or other.DisplayName:lower() == name then
+                target = other
+                break
+            end
+        end
+        if not target then
+            setStatus(CFG.treeTpPlayer .. " tidak ada di server ini")
+            return
+        end
+        local character = target.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then
+            setStatus(target.Name .. " belum punya karakter (loading / mati)")
+            return
+        end
+        -- Mendarat 3 stud di samping pemain itu (tidak menimpa badannya)
+        UI.teleportTo(root.Position + root.CFrame.RightVector * 3, target.Name)
+    end)
+
     TREE.info = UI.info(page, 26)
     TREE.list = UI.list(page)
 
