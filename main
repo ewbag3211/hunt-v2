@@ -5956,6 +5956,68 @@ local function setupStorage()
             STO.refreshFound()
         end
     end
+    -- SCAN SEMUA WORKSPACE: semua Model / Folder (dan Part yang punya atribut / prompt) dikelompokkan
+    -- per nama unik -> jumlah, contoh path, atribut, prompt. Karakter pemain dilewati.
+    -- Hasil disimpan di STO.allText untuk tombol COPY LIST (juga dicetak ke F9).
+    STO.allText = ""
+    function STO.scanAll()
+        local groups, order = {}, {}
+        local skipped = {}
+        local function inCharacter(object)
+            local model = object:FindFirstAncestorOfClass("Model")
+            while model do
+                if model:FindFirstChildOfClass("Humanoid") then
+                    return true
+                end
+                model = model:FindFirstAncestorOfClass("Model")
+            end
+            return false
+        end
+        local list = workspace:GetDescendants()
+        for index, object in ipairs(list) do
+            local interesting = object:IsA("Model") or object:IsA("Folder")
+            local prompt = object:IsA("ProximityPrompt")
+            if not interesting and object:IsA("BasePart") and next(object:GetAttributes()) then
+                interesting = true
+            end
+            if (interesting or prompt) and object ~= workspace.Terrain then
+                if object:IsA("Model") and object:FindFirstChildOfClass("Humanoid") then
+                    skipped.character = (skipped.character or 0) + 1
+                elseif not inCharacter(object) then
+                    local key = object.ClassName .. "|" .. object.Name
+                    local group = groups[key]
+                    if not group then
+                        group = { count = 0, example = object }
+                        groups[key] = group
+                        table.insert(order, key)
+                    end
+                    group.count += 1
+                end
+            end
+            if index % 3000 == 0 then
+                task.wait() -- jangan bikin game macet
+            end
+        end
+        table.sort(order, function(a, b)
+            return groups[a].example:GetFullName() < groups[b].example:GetFullName()
+        end)
+        local lines = { string.format("[Auto Hunt V2] SCAN SEMUA WORKSPACE: %d nama unik (karakter dilewati: %d)",
+            #order, skipped.character or 0) }
+        for _, key in ipairs(order) do
+            local group = groups[key]
+            local object = group.example
+            local extra = ""
+            if object:IsA("ProximityPrompt") then
+                extra = string.format(" | prompt: %s/%s", object.ActionText, object.ObjectText)
+            end
+            local attrs = attrText(object)
+            table.insert(lines, string.format("%s (%s) x%d%s%s", object:GetFullName(), object.ClassName, group.count,
+                attrs ~= "" and (" | atribut: " .. attrs) or "", extra))
+        end
+        STO.allText = table.concat(lines, "\n")
+        print(STO.allText)
+        STO.status = string.format("SCAN SEMUA: %d nama unik. Tekan COPY LIST lalu tempel ke chat", #order)
+    end
     local function addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -6051,6 +6113,22 @@ local function setupStorage()
     UI.button(page, "SCAN DEKAT KARAKTER (berdiri di depan storage)", UI.COL.purple, function()
         STO.scanNear()
     end)
+    UI.buttonRow(page, {
+        { "SCAN SEMUA WORKSPACE", UI.COL.orange, function()
+            STO.status = "Scan semua workspace... (tunggu sebentar)"
+            task.spawn(STO.scanAll)
+        end },
+        { "COPY LIST", UI.COL.blue, function()
+            if STO.allText == "" then
+                setStatus("SCAN SEMUA WORKSPACE dulu")
+                return
+            end
+            pcall(function()
+                setclipboard(STO.allText)
+            end)
+            setStatus(string.format("List disalin (%d karakter)", #STO.allText))
+        end },
+    })
     foundFrame = UI.list(page)
     function STO.refreshFound()
         UI.clearList(foundFrame)
