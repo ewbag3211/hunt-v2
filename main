@@ -5868,6 +5868,10 @@ local function setupStorage()
     -- atau StringValue bernama ...Name di dalamnya. Disimpan per akun supaya tetap ada setelah rejoin.
     STO.nameOf = FILE.load("auto_hunt_v2_storage_names_" .. player.UserId .. ".json") or {}
     local function chestName(item)
+        local trunkName = item:GetAttribute("TrunkName") -- nama chest dari game (mis. "Corn 3")
+        if type(trunkName) == "string" and trunkName ~= "" then
+            return trunkName
+        end
         for _, object in ipairs({ item, item:FindFirstChildWhichIsA("Model") }) do
             if object then
                 for name, value in pairs(object:GetAttributes()) do
@@ -6111,6 +6115,96 @@ local function setupStorage()
         end)
         STO.status = "Properties chest " .. id .. " dicetak ke F9 & disalin (" .. count .. " objek)"
     end
+    -- CEK ISI STORAGE: dengarkan semua RemoteEvent di Remotes.Storage (OnClientEvent, bukan hook),
+    -- kirim RequestOpen untuk storage yang dipilih, lalu cetak data balasan server selama 5 detik.
+    local function dumpValue(value, depth, lines, prefix)
+        if #lines > 250 then
+            return
+        end
+        if type(value) == "table" then
+            if depth >= 5 then
+                table.insert(lines, prefix .. "{...}")
+                return
+            end
+            local keys = {}
+            for key in pairs(value) do
+                table.insert(keys, key)
+            end
+            table.sort(keys, function(a, b)
+                return tostring(a) < tostring(b)
+            end)
+            if #keys == 0 then
+                table.insert(lines, prefix .. "{}")
+            end
+            for _, key in ipairs(keys) do
+                local item = value[key]
+                if type(item) == "table" then
+                    table.insert(lines, prefix .. tostring(key) .. " = {")
+                    dumpValue(item, depth + 1, lines, prefix .. "  ")
+                    table.insert(lines, prefix .. "}")
+                else
+                    table.insert(lines, prefix .. tostring(key) .. " = " .. tostring(item))
+                end
+            end
+        else
+            table.insert(lines, prefix .. tostring(value) .. " (" .. typeof(value) .. ")")
+        end
+    end
+    function STO.peek()
+        if STO.peeking then
+            return
+        end
+        local id = tostring(CFG.storageSel or "")
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Storage")
+        if id == "" or not folder then
+            STO.status = id == "" and "Pilih storage dulu" or "Folder Remotes.Storage tidak ditemukan"
+            return
+        end
+        STO.peeking = true
+        local lines = { "[Auto Hunt V2] CEK ISI STORAGE " .. (STO.nameOf[id] or "") .. " (id " .. id .. ")" }
+        local names = {}
+        for _, remote in ipairs(folder:GetChildren()) do
+            table.insert(names, remote.Name .. " (" .. remote.ClassName .. ")")
+        end
+        table.insert(lines, "  remote di Storage: " .. table.concat(names, ", "))
+        local listeners = {}
+        local received = 0
+        for _, remote in ipairs(folder:GetChildren()) do
+            if remote:IsA("RemoteEvent") then
+                table.insert(listeners, remote.OnClientEvent:Connect(function(...)
+                    received += 1
+                    table.insert(lines, string.format("  << %s mengirim %d data:", remote.Name, select("#", ...)))
+                    for index, value in ipairs({ ... }) do
+                        table.insert(lines, "    [" .. index .. "]")
+                        dumpValue(value, 0, lines, "      ")
+                    end
+                end))
+            end
+        end
+        STO.status = "Membuka storage " .. id .. ", menunggu balasan server 5 dtk..."
+        local open = folder:FindFirstChild("RequestOpen")
+        if open then
+            pcall(function()
+                open:FireServer({ slotId = id })
+            end)
+        end
+        task.delay(5, function()
+            for _, connection in ipairs(listeners) do
+                connection:Disconnect()
+            end
+            if received == 0 then
+                table.insert(lines, "  (tidak ada balasan lewat Remotes.Storage dalam 5 detik)")
+            end
+            local text = table.concat(lines, "\n")
+            print(text)
+            pcall(function()
+                setclipboard(text)
+            end)
+            STO.status = string.format("CEK ISI: %d balasan diterima. Hasil di F9 & disalin", received)
+            STO.peeking = false
+        end)
+    end
     function STO.addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -6148,6 +6242,9 @@ local function setupStorage()
     UI.button(page, "CEK PROPERTIES CHEST (yang dipilih, F9 + salin)", UI.COL.gray, function()
         STO.dumpChest()
     end)
+    UI.button(page, "CEK ISI STORAGE (yang dipilih, F9 + salin)", UI.COL.purple, function()
+        STO.peek()
+    end)
     UI.button(page, "OPEN CHEST (storage yang dipilih)", UI.COL.blue, function()
         local id = tostring(CFG.storageSel or "")
         if id == "" then
@@ -6175,8 +6272,8 @@ local function setupStorage()
         local list = idList()
         local sel = tostring(CFG.storageSel or "")
         local selLabel = STO.nameOf[sel] or STO.typeOf[sel]
-        dropButton.Text = string.format("STORAGE: %s%s (%d) %s", sel ~= "" and sel or "-",
-            selLabel and (" " .. selLabel) or "", #list, dropdown.Visible and "^" or "v")
+        dropButton.Text = string.format("STORAGE: %s %s", sel == "" and "-"
+            or (selLabel and string.format("%s (%s)", selLabel, sel) or sel), dropdown.Visible and "^" or "v")
         UI.clearList(idsFrame)
         if #list == 0 then
             UI.listRow(idsFrame, "Belum ada storage id (tekan SCAN STORAGE)", UI.COL.dim, {})
@@ -6184,9 +6281,9 @@ local function setupStorage()
         end
         for index, id in ipairs(list) do
             local selected = sel == id
-            local label = STO.nameOf[id] and string.format(" | %s (%s)", STO.nameOf[id], STO.typeOf[id] or "?")
-                or (STO.typeOf[id] and (" | " .. STO.typeOf[id]) or "")
-            UI.listRow(idsFrame, string.format("%s%s%s", selected and "> " or "", id, label),
+            local label = STO.nameOf[id] or STO.typeOf[id]
+            UI.listRow(idsFrame, string.format("%s%s", selected and "> " or "",
+                label and string.format("%s  (id %s)", label, id) or ("id " .. id)),
                 selected and UI.COL.green or UI.COL.text,
                 {
                     { selected and "DIPAKAI" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
