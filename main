@@ -4360,7 +4360,9 @@ do
     UI.section(page, "RELOAD SCRIPT (ambil versi terbaru)")
     local reloadSaved = FILE.load("auto_hunt_v2_reload.json") or {}
     local urlBox = UI.textBox(page, "URL raw GitHub, misal https://raw.githubusercontent.com/.../auto_hunt_v2.lua")
-    urlBox.Text = tostring((getgenv and getgenv().AutoHuntV2URL) or reloadSaved.url or "")
+    local DEFAULT_RELOAD_URL = "https://raw.githubusercontent.com/ewbag3211/hunt-v2/main/main"
+    local savedUrl = (getgenv and getgenv().AutoHuntV2URL) or reloadSaved.url
+    urlBox.Text = tostring((savedUrl and savedUrl ~= "") and savedUrl or DEFAULT_RELOAD_URL)
     UI.connect(urlBox.FocusLost, function()
         local url = urlBox.Text:match("^%s*(.-)%s*$")
         FILE.save("auto_hunt_v2_reload.json", { url = url })
