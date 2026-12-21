@@ -169,6 +169,7 @@ local CFG = {
     -- ===== AUTO TREE =====
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
+    treeAutoChop = true,   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
     treeNearDist = 20,     -- ENCHANT: baris pohon berlatar kuning kalau kamu sedekat ini
@@ -371,7 +372,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8265,6 +8266,55 @@ local function setupTree()
             lockOn()
         end
     end
+    -- Tombol interaksi di layar: PlayerGui...InteractionChoices...ChoiceLabel
+    -- Hasil: "chop" (ada tombol persis "Chop"), "chopping" (ada "Stop Chopping"), atau nil
+    local function guiVisible(object)
+        local node = object
+        while node and not node:IsA("LayerCollector") do
+            if node:IsA("GuiObject") and not node.Visible then
+                return false
+            end
+            node = node.Parent
+        end
+        return not node or node.Enabled
+    end
+    function TREE.chopState()
+        local playerGui = player:FindFirstChildOfClass("PlayerGui")
+        local choices = playerGui and playerGui:FindFirstChild("InteractionChoices", true)
+        local state = nil
+        for _, label in ipairs(choices and choices:GetDescendants() or {}) do
+            if label:IsA("TextLabel") and label.Name == "ChoiceLabel" and guiVisible(label) then
+                local text = label.Text:match("^%s*(.-)%s*$")
+                if text == "Stop Chopping" then
+                    return "chopping" -- sedang menebang: JANGAN tekan apa pun
+                elseif text == "Chop" then
+                    state = "chop"
+                end
+            end
+        end
+        return state
+    end
+    -- AUTO CHOP: tiap 0.3 dtk cek tombol. "Chop" -> tekan F sekali, lalu tunggu labelnya berubah
+    -- (maks 3 dtk) sebelum boleh menekan lagi. "Stop Chopping" / tidak ada tombol -> diam.
+    local function autoChopLoop()
+        local chops, nextPress = 0, 0
+        while TREE.clicking and ST.alive and CFG.treeAutoChop do
+            C.pauseGate()
+            local state = TREE.chopState()
+            if state == "chop" and os.clock() >= nextPress then
+                C.press(Enum.KeyCode.F)
+                chops += 1
+                nextPress = os.clock() + 3
+                TREE.clickStatus = string.format("Chop ditekan (%dx)", chops)
+            elseif state == "chopping" then
+                nextPress = os.clock() + 0.6 -- setelah selesai, beri jeda sebentar sebelum Chop lagi
+                TREE.clickStatus = string.format("Sedang menebang... (%dx chop)", chops)
+            elseif state == nil then
+                TREE.clickStatus = string.format("Menunggu tombol Chop (%dx chop)", chops)
+            end
+            task.wait(0.3)
+        end
+    end
     function TREE.startClick()
         if TREE.clicking then
             return
@@ -8272,6 +8322,10 @@ local function setupTree()
         TREE.clicking = true
         lockOn()
         task.spawn(function()
+            if CFG.treeAutoChop then
+                autoChopLoop()
+                return
+            end
             local round = 0
             while TREE.clicking and ST.alive do
                 round += 1
@@ -8361,6 +8415,17 @@ local function setupTree()
     local page = UI.page("CLICKER", 1)
     UI.section(page, "SIMPLE CLICKER (tekan F)")
     UI.note(page, "Tekan F [jumlah] kali, tunggu [delay] detik, ulang sampai STOP. START kiri bawah = start/stop clicker.", 30)
+    UI.toggle(page, function()
+        return CFG.treeAutoChop and "MODE: AUTO CHOP (F hanya saat tombol 'Chop')" or "MODE: SIMPLE (F tiap X detik)",
+            CFG.treeAutoChop and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.treeAutoChop = not CFG.treeAutoChop
+        if TREE.clicking then
+            TREE.stopClick()
+            TREE.startClick() -- ganti mode langsung berlaku
+        end
+    end)
+    UI.note(page, "Isian di bawah hanya untuk MODE SIMPLE.", 18)
     UI.field(page, "treeClickCount", "Tekan F per putaran")
     UI.field(page, "treeClickDelay", "Setiap ... detik")
     UI.toggle(page, function()
