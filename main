@@ -7258,7 +7258,6 @@ local function setupWebhook()
     local WH = { status = "Belum pernah kirim", busy = false }
     local STATE_FILE = "auto_hunt_v2_webhook_" .. player.UserId .. ".json"
     local state = FILE.load(STATE_FILE) or {}
-    local thumbs = {} -- [assetId] = url gambar
     local startedAt = os.time()
 
     local function httpRequest(options)
@@ -7277,36 +7276,6 @@ local function setupWebhook()
         return (url:gsub("%?.*$", ""):gsub("/+$", ""))
     end
 
-    -- rbxassetid://123 -> URL gambar (API thumbnail Roblox), di-cache
-    local function resolveThumbs(assetIds)
-        local need = {}
-        for id in pairs(assetIds) do
-            if thumbs[id] == nil then
-                table.insert(need, id)
-            end
-        end
-        if #need == 0 then
-            return
-        end
-        local ok, body = pcall(function()
-            return game:HttpGet("https://thumbnails.roblox.com/v1/assets?assetIds=" .. table.concat(need, ",")
-                .. "&returnPolicy=PlaceHolder&size=150x150&format=Png&isCircular=false")
-        end)
-        local data = ok and select(2, pcall(HttpService.JSONDecode, HttpService, body))
-        for _, entry in ipairs(type(data) == "table" and type(data.data) == "table" and data.data or {}) do
-            if entry.targetId and entry.imageUrl then
-                thumbs[tostring(entry.targetId)] = entry.imageUrl
-            end
-        end
-        for _, id in ipairs(need) do
-            if thumbs[id] == nil then
-                thumbs[id] = false -- jangan diminta ulang terus
-            end
-        end
-    end
-    local function assetId(icon)
-        return icon and tostring(icon):match("(%d+)")
-    end
     local function prettyName(itemId)
         if not itemId then
             return "Item ?"
@@ -7314,138 +7283,115 @@ local function setupWebhook()
         local name = tostring(itemId):gsub("^Harvest_", ""):gsub("^Mat_", ""):gsub("_", " ")
         return name
     end
-    -- itemId -> ikon (kebalikan catatan ikon tas)
-    local function iconOfItem(itemId)
-        for icon, id in pairs(STO.iconToItem or {}) do
-            if id == itemId then
-                return icon
+    -- Emoji item: 1) daftar khusus  2) kata di nama item  3) awalan nama  4) default
+    local ITEM_EMOJI = {
+        Harvest_Corn = "🌽", Mat_WrappedCandy = "🍬", Mat_Aurorite = "💎", Mat_FireflyJar = "🫙",
+        Mat_ChristmasStocking = "🧦", Mat_ColorfulLog = "🪵", Mat_RawMeat = "🥩", Feed_Hay = "🌾",
+    }
+    local WORD_EMOJI = {
+        { "corn", "🌽" }, { "tomato", "🍅" }, { "wheat", "🌾" }, { "carrot", "🥕" }, { "berry", "🫐" },
+        { "herb", "🌿" }, { "pumpkin", "🎃" }, { "potato", "🥔" }, { "apple", "🍎" }, { "meat", "🥩" },
+        { "milk", "🥛" }, { "egg", "🥚" }, { "wool", "🧶" }, { "yarn", "🧶" }, { "fish", "🐟" },
+        { "log", "🪵" }, { "wood", "🪵" }, { "ore", "🪨" }, { "stone", "🪨" }, { "gem", "💎" },
+        { "crystal", "💎" }, { "candy", "🍬" }, { "bread", "🍞" }, { "stew", "🍲" }, { "hay", "🌾" },
+    }
+    local PREFIX_EMOJI = { Harvest = "🌾", Seed = "🌱", Mat = "🧱", Food = "🍞", Feed = "🌾", Scroll = "📜" }
+    local function emojiOf(itemId)
+        if not itemId then
+            return "❔"
+        end
+        if ITEM_EMOJI[itemId] then
+            return ITEM_EMOJI[itemId]
+        end
+        local lower = tostring(itemId):lower()
+        for _, pair in ipairs(WORD_EMOJI) do
+            if lower:find(pair[1], 1, true) then
+                return pair[2]
             end
         end
-        return nil
+        return PREFIX_EMOJI[tostring(itemId):match("^(%a+)_") or ""] or "📦"
+    end
+    local function chestIds()
+        local list = {}
+        for sid in tostring(CFG.storageIds or ""):gmatch("[^,%s]+") do
+            table.insert(list, sid)
+        end
+        return list
     end
 
-    -- Susun isi pesan
+    -- Susun isi pesan: 1 embed, baris = [emoji] [nama] [jumlah]
     local function buildPayload()
         local category = tostring(CFG.storageCategory)
-        local embeds, assets = {}, {}
         local now = os.time()
+        local fields = {}
 
-        -- BACKPACK: dikelompokkan per ikon (jenis item)
-        local bagGroups, bagOrder = {}, {}
-        local used, max = STO.bagCapacity()
         if CFG.webhookBag then
+            local used, max = STO.bagCapacity()
+            local full = used and max and used >= max
+            local groups, order = {}, {}
             for _, entry in ipairs(STO.readBag(category)) do
                 local key = entry.itemId or entry.icon or ("slot" .. entry.slot)
-                if not bagGroups[key] then
-                    bagGroups[key] = { itemId = entry.itemId, icon = entry.icon, total = 0, stacks = 0 }
-                    table.insert(bagOrder, key)
+                if not groups[key] then
+                    groups[key] = { itemId = entry.itemId, total = 0, stacks = 0 }
+                    table.insert(order, key)
                 end
-                bagGroups[key].total += entry.count
-                bagGroups[key].stacks += 1
-                local id = assetId(entry.icon)
-                if id then
-                    assets[id] = true
-                end
+                groups[key].total += entry.count
+                groups[key].stacks += 1
             end
+            local lines = { used and string.format("%s **%s** (%d/%d)", full and "🔴" or "🟢", full and "FULL" or "Belum full",
+                used, max) or "❔ belum terbaca (buka tas sekali)" }
+            for _, key in ipairs(order) do
+                local group = groups[key]
+                table.insert(lines, string.format("%s %s **%d**", emojiOf(group.itemId), prettyName(group.itemId), group.total))
+            end
+            table.insert(fields, { name = "🎒 Backpack (" .. category .. ")", value = table.concat(lines, "\n"):sub(1, 1020) })
         end
-        -- STORAGE: total per item = JUMLAH TUMPUKAN (slot), bukan jumlah biji
-        local storeItems, storeOrder = {}, {}
-        local storeUsed, storeCap, fullChests, chests = 0, 0, 0, 0
+
         if CFG.webhookStorage then
-            for _, id in ipairs((function()
-                local list = {}
-                for sid in tostring(CFG.storageIds or ""):gmatch("[^,%s]+") do
-                    table.insert(list, sid)
-                end
-                return list
-            end)()) do
+            local items, order = {}, {}
+            local used, cap, fullChests, chests = 0, 0, 0, 0
+            for _, id in ipairs(chestIds()) do
                 local content = STO.contents[id]
                 if content then
                     chests += 1
-                    storeUsed += content.used
-                    storeCap += STO.cap(id)
+                    used += content.used
+                    cap += STO.cap(id)
                     if content.used >= STO.cap(id) then
                         fullChests += 1
                     end
                     for _, slot in ipairs(content.slots or {}) do
-                        local item = storeItems[slot.itemId]
-                        if not item then
-                            item = { stacks = 0, total = 0 }
-                            storeItems[slot.itemId] = item
-                            table.insert(storeOrder, slot.itemId)
+                        if not items[slot.itemId] then
+                            items[slot.itemId] = 0
+                            table.insert(order, slot.itemId)
                         end
-                        item.stacks += 1
-                        item.total += slot.quantity
+                        items[slot.itemId] += 1 -- jumlah TUMPUKAN (5 x 99 -> 5)
                     end
                 end
             end
-            for _, itemId in ipairs(storeOrder) do
-                local id = assetId(iconOfItem(itemId))
-                if id then
-                    assets[id] = true
-                end
+            table.sort(order, function(a, b)
+                return items[a] > items[b]
+            end)
+            local full = cap > 0 and used >= cap
+            local lines = { chests > 0 and string.format("%s **%s** (%d/%d slot, %d/%d chest penuh)", full and "🔴" or "🟢",
+                full and "FULL" or "Belum full", used, cap, fullChests, chests) or "❔ belum dicek" }
+            for _, itemId in ipairs(order) do
+                table.insert(lines, string.format("%s %s Stock: **%d**", emojiOf(itemId), prettyName(itemId), items[itemId]))
             end
+            table.insert(fields, { name = "📦 Storage", value = table.concat(lines, "\n"):sub(1, 1020) })
         end
-        resolveThumbs(assets)
 
-        -- Kepala
-        local bagFull = used and max and used >= max
-        local fields = {}
-        if CFG.webhookBag then
-            table.insert(fields, {
-                name = "Backpack",
-                value = used and string.format("%s %s (%d/%d)", bagFull and "🔴" or "🟢", bagFull and "FULL" or "Belum full",
-                    used, max) or "❔ belum terbaca (buka tas sekali)",
-                inline = true,
-            })
-        end
-        if CFG.webhookStorage then
-            local storeFull = storeCap > 0 and storeUsed >= storeCap
-            table.insert(fields, {
-                name = "Storage",
-                value = chests > 0 and string.format("%s %s (%d/%d slot, %d/%d chest penuh)", storeFull and "🔴" or "🟢",
-                    storeFull and "FULL" or "Belum full", storeUsed, storeCap, fullChests, chests) or "❔ belum dicek",
-                inline = true,
-            })
-        end
         local running = ST.active and (ST.app == "farm" and "AUTO FARM" or "AUTO HUNT")
             or (TREE.clicking and "AUTO TREE" or "idle")
-        table.insert(embeds, {
-            title = player.Name,
-            description = string.format("🟢 **Online** | %s%s\nUpdate: <t:%d:R> | jalan sejak <t:%d:R>",
-                running, ST.paused and " (PAUSE)" or "", now, startedAt),
-            color = 0x2ecc71,
-            fields = fields,
-        })
-        -- Item backpack
-        for _, key in ipairs(bagOrder) do
-            if #embeds >= 10 then
-                break
-            end
-            local group = bagGroups[key]
-            local id = assetId(group.icon)
-            table.insert(embeds, {
-                title = "🎒 " .. prettyName(group.itemId),
-                description = string.format("**%d** (%d slot)", group.total, group.stacks),
-                color = 0x3498db,
-                thumbnail = id and thumbs[id] and { url = thumbs[id] } or nil,
-            })
-        end
-        -- Item storage
-        for _, itemId in ipairs(storeOrder) do
-            if #embeds >= 10 then
-                break
-            end
-            local item = storeItems[itemId]
-            local id = assetId(iconOfItem(itemId))
-            table.insert(embeds, {
-                title = "📦 " .. prettyName(itemId),
-                description = string.format("Stock: **%d** tumpukan (%d total)", item.stacks, item.total),
-                color = 0xe67e22,
-                thumbnail = id and thumbs[id] and { url = thumbs[id] } or nil,
-            })
-        end
-        return { content = "", embeds = embeds }
+        return {
+            content = "",
+            embeds = { {
+                title = player.Name,
+                description = string.format("🟢 **Online** | %s%s\nUpdate: <t:%d:R> | jalan sejak <t:%d:R>",
+                    running, ST.paused and " (PAUSE)" or "", now, startedAt),
+                color = 0x2ecc71,
+                fields = fields,
+            } },
+        }
     end
 
     -- Kirim / edit pesan
