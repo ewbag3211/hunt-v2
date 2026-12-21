@@ -257,6 +257,9 @@ local CFG = {
     storageGap = 1,        -- STORAGE: jeda per slot (detik)
     storageAuto = false,   -- STORAGE: auto take berkala
     storageEvery = 10,     -- STORAGE: auto tiap ... menit
+    storageDepFrom = 11,   -- STORAGE (inv > storage): slot inventory mulai
+    storageDepCount = 20,  -- STORAGE (inv > storage): jumlah slot (11 + 20 = slot 11-30)
+    storageDepQty = 99,    -- STORAGE (inv > storage): quantity per slot
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
     prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
@@ -343,7 +346,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -5710,6 +5713,183 @@ local function setupStorage()
         print("[Auto Hunt V2] " .. STO.status)
     end
 
+    -- Kebalikannya: inventory > storage. sourceSlot = slot INVENTORY [mulai] .. [mulai + jumlah - 1]
+    function STO.deposit()
+        if STO.running then
+            return
+        end
+        local storageId = tostring(CFG.storageSel or "")
+        local item = tostring(CFG.storageItem):match("^%s*(.-)%s*$")
+        local category = tostring(CFG.storageCategory):match("^%s*(.-)%s*$")
+        local from = math.floor(CFG.storageDepFrom)
+        local to = from + math.floor(CFG.storageDepCount) - 1
+        if storageId == "" or item == "" or category == "" then
+            STO.status = "Cek storage yang dipilih / item / kategori"
+            return
+        end
+        STO.running = true
+        local sent = 0
+        for slot = from, to do
+            if not STO.running or not ST.alive then
+                break
+            end
+            local event = remote()
+            if not event then
+                STO.status = "Remote Storage.RequestMove tidak ditemukan"
+                break
+            end
+            C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
+            local ok, err = pcall(function()
+                event:FireServer({
+                    sourceSlot = slot,
+                    fromStorage = false,
+                    category = category,
+                    quantity = math.floor(CFG.storageDepQty),
+                    slotId = storageId,
+                    itemId = item,
+                })
+            end)
+            if not ok then
+                print("[Auto Hunt V2] SIMPAN slot inv " .. slot .. " gagal: " .. tostring(err))
+            end
+            sent += 1
+            STO.status = string.format("Simpan %s x%d | slot inv %d/%d > storage %s", item,
+                math.floor(CFG.storageDepQty), slot, to, storageId)
+            local untilTime = os.clock() + math.max(CFG.storageGap, 0.2)
+            while STO.running and ST.alive and os.clock() < untilTime do
+                task.wait(0.1)
+            end
+        end
+        if STO.running then
+            STO.status = string.format("Selesai simpan: slot inv %d-%d > storage %s (%d terkirim) | %s", from, to,
+                storageId, sent, os.date("%H:%M:%S"))
+        end
+        STO.running = false
+        print("[Auto Hunt V2] " .. STO.status)
+    end
+
+    -- ---------- SCAN STORAGE ----------
+    -- Cari plot-mu (terdekat), lalu barang di PlacedItems yang namanya mirip storage.
+    -- Id = atribut berisi "slot"/"id" > value SlotId > angka di akhir nama (sama seperti kandang ternak).
+    -- Semua nama barang di plot + atributnya dicetak ke F9 (dan disalin) supaya bisa dicek manual.
+    local STORAGE_WORDS = { "storage", "chest", "crate", "box", "barrel", "locker", "cabinet", "warehouse", "silo" }
+    local function itemPosition(item)
+        if item:IsA("Model") then
+            return item:GetPivot().Position
+        elseif item:IsA("BasePart") then
+            return item.Position
+        end
+        local part = item:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position
+    end
+    local function looksStorage(name)
+        name = name:lower()
+        for _, word in ipairs(STORAGE_WORDS) do
+            if name:find(word, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+    local function attrText(object)
+        local parts = {}
+        for name, value in pairs(object:GetAttributes()) do
+            table.insert(parts, name .. "=" .. tostring(value))
+        end
+        table.sort(parts)
+        return table.concat(parts, ", ")
+    end
+    local function storageIdOf(item)
+        for _, object in ipairs({ item, item:FindFirstChildWhichIsA("Model") }) do
+            if object then
+                for name, value in pairs(object:GetAttributes()) do
+                    local lower = name:lower()
+                    if lower:find("slot") or lower == "id" or lower:find("storageid") or lower:find("placeid") then
+                        return tostring(value), "atribut " .. name
+                    end
+                end
+            end
+        end
+        local value = item:FindFirstChild("SlotId", true)
+        if value and value:IsA("ValueBase") then
+            return tostring(value.Value), "value SlotId"
+        end
+        local digits = item.Name:match("(%d+)$")
+        if digits then
+            return digits, "angka di nama"
+        end
+        return nil, "tidak ketemu"
+    end
+    STO.found = {}
+    function STO.scan()
+        STO.found = {}
+        local _, root = C.get()
+        local plots = workspace:FindFirstChild("Plots")
+        if not root or not plots then
+            STO.status = not plots and "workspace.Plots tidak ada" or "Karakter belum siap"
+            return
+        end
+        local best, bestDistance = nil, math.huge
+        for _, plotModel in ipairs(plots:GetChildren()) do
+            local placed = plotModel:FindFirstChild("PlacedItems")
+            for _, item in ipairs(placed and placed:GetChildren() or {}) do
+                local position = itemPosition(item)
+                local distance = position and AREA.flatDist(position, root.Position)
+                if distance and distance < bestDistance then
+                    best, bestDistance = plotModel, distance
+                end
+            end
+        end
+        if not best then
+            STO.status = "Tidak ada plot dengan PlacedItems (berdiri di plot-mu)"
+            return
+        end
+        local lines = { "[Auto Hunt V2] SCAN STORAGE di " .. best:GetFullName() .. ":" }
+        local others = {}
+        for _, item in ipairs(best.PlacedItems:GetChildren()) do
+            local name = item.Name
+            local inner = item:FindFirstChildWhichIsA("Model")
+            if looksStorage(name) or (inner and looksStorage(inner.Name)) then
+                local id, from = storageIdOf(item)
+                table.insert(STO.found, { name = name, id = id, from = from })
+                table.insert(lines, string.format("  STORAGE %s -> id %s (%s) | %s", name, tostring(id), from, attrText(item)))
+            else
+                table.insert(others, string.format("  lain: %s (%s) | %s", name, item.ClassName, attrText(item)))
+            end
+        end
+        table.insert(lines, "  -- barang lain di plot (kalau storage tidak terdeteksi, cari di sini):")
+        for index, line in ipairs(others) do
+            if index > 60 then
+                table.insert(lines, "  ... " .. (#others - 60) .. " lagi")
+                break
+            end
+            table.insert(lines, line)
+        end
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        STO.status = string.format("%s: %d storage ditemukan (detail di F9 & disalin)", best.Name, #STO.found)
+        if STO.refreshFound then
+            STO.refreshFound()
+        end
+    end
+    local function addId(id)
+        local list = idList()
+        for _, existing in ipairs(list) do
+            if existing == id then
+                return false
+            end
+        end
+        table.insert(list, id)
+        if tostring(CFG.storageSel or "") == "" then
+            CFG.storageSel = id
+        end
+        saveIds(list)
+        return true
+    end
+
     -- ---------- MENU ----------
     UI.buildApp = "farm"
     local page = UI.page("STORAGE", 6)
@@ -5769,7 +5949,47 @@ local function setupStorage()
     end)
     listFrame = UI.list(page)
 
-    UI.section(page, "AMBIL DARI STORAGE")
+    UI.section(page, "SCAN STORAGE (berdiri di plot-mu)")
+    local foundFrame
+    UI.buttonRow(page, {
+        { "SCAN STORAGE", UI.COL.purple, function()
+            STO.scan()
+        end },
+        { "TAMBAH SEMUA", UI.COL.green, function()
+            local added = 0
+            for _, found in ipairs(STO.found) do
+                if found.id and addId(found.id) then
+                    added += 1
+                end
+            end
+            refreshIds()
+            setStatus(string.format("%d storage id ditambahkan", added))
+        end },
+    })
+    foundFrame = UI.list(page)
+    function STO.refreshFound()
+        UI.clearList(foundFrame)
+        if #STO.found == 0 then
+            UI.listRow(foundFrame, "Tidak ada storage terdeteksi. Cek F9 (daftar barang plot)", UI.COL.dim, {})
+            return
+        end
+        for index, found in ipairs(STO.found) do
+            UI.listRow(foundFrame, string.format("%s | id %s", found.name, found.id or "?"),
+                found.id and UI.COL.text or UI.COL.dim,
+                found.id and {
+                    { "+", UI.COL.green, function()
+                        if addId(found.id) then
+                            refreshIds()
+                            setStatus("Storage " .. found.id .. " ditambahkan")
+                        else
+                            setStatus("Storage " .. found.id .. " sudah ada")
+                        end
+                    end, 30 },
+                } or {}, index)
+        end
+    end
+
+    UI.section(page, "AMBIL DARI STORAGE (storage > inventory)")
     local function textSetting(key, placeholder, label)
         UI.note(page, label, 18)
         local box = UI.textBox(page, placeholder)
@@ -5803,6 +6023,20 @@ local function setupStorage()
         STO.nextAuto = 0 -- langsung jalan saat dinyalakan
     end)
     UI.field(page, "storageEvery", "AUTO: ulang tiap ... menit")
+
+    UI.section(page, "SIMPAN KE STORAGE (inventory > storage)")
+    UI.note(page, "Pakai item, kategori, jeda & storage yang dipilih di atas. Slot inventory = mulai .. mulai + jumlah - 1.", 30)
+    UI.field(page, "storageDepFrom", "Slot inventory mulai")
+    UI.field(page, "storageDepCount", "Jumlah slot")
+    UI.field(page, "storageDepQty", "Quantity per slot")
+    local depositButton = UI.button(page, "SIMPAN SEKARANG", UI.COL.blue, function()
+        if STO.running then
+            STO.running = false
+            STO.status = "Dihentikan"
+        else
+            task.spawn(STO.deposit)
+        end
+    end)
     STO.info = UI.info(page, 40)
     UI.buildApp = "hunt"
     STO.refreshIds = refreshIds
@@ -5820,8 +6054,10 @@ local function setupStorage()
                 local wait = CFG.storageAuto and math.max(0, STO.nextAuto - os.clock()) or nil
                 STO.info.Text = STO.status .. (wait and not STO.running
                     and string.format("\nAuto berikutnya %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
-                takeButton.Text = STO.running and "STOP AMBIL" or "AMBIL SEKARANG"
+                takeButton.Text = STO.running and "STOP" or "AMBIL SEKARANG"
                 takeButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
+                depositButton.Text = STO.running and "STOP" or "SIMPAN SEKARANG"
+                depositButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
             end
             task.wait(0.5)
         end
