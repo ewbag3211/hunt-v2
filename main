@@ -5864,6 +5864,26 @@ local function setupStorage()
     end
     STO.found = {}
     STO.typeOf = {} -- [id] = "Wooden Trunk" (dari SCAN STORAGE, untuk dropdown)
+    -- Nama storage yang kamu beri di game: atribut berisi "name" (Name / StorageName / CustomName ...)
+    -- atau StringValue bernama ...Name di dalamnya. Disimpan per akun supaya tetap ada setelah rejoin.
+    STO.nameOf = FILE.load("auto_hunt_v2_storage_names_" .. player.UserId .. ".json") or {}
+    local function chestName(item)
+        for _, object in ipairs({ item, item:FindFirstChildWhichIsA("Model") }) do
+            if object then
+                for name, value in pairs(object:GetAttributes()) do
+                    if name:lower():find("name") and type(value) == "string" and value ~= "" then
+                        return value
+                    end
+                end
+            end
+        end
+        for _, child in ipairs(item:GetDescendants()) do
+            if child:IsA("StringValue") and child.Name:lower():find("name") and child.Value ~= "" then
+                return child.Value
+            end
+        end
+        return nil
+    end
     function STO.scan()
         STO.found = {}
         local _, root = C.get()
@@ -5911,7 +5931,8 @@ local function setupStorage()
             local inner = item:FindFirstChildWhichIsA("Model")
             if STORAGE_TYPES[name] or looksStorage(name) or (inner and looksStorage(inner.Name)) then
                 local id, from = storageIdOf(item)
-                table.insert(STO.found, { name = STORAGE_TYPES[name] or name, id = id, from = from })
+                table.insert(STO.found, { name = STORAGE_TYPES[name] or name, id = id, from = from,
+                    label = chestName(item) })
                 table.insert(lines, string.format("  STORAGE %s -> id %s (%s) | %s", name, tostring(id), from, attrText(item)))
             else
                 table.insert(others, string.format("  lain: %s (%s) | %s", name, item.ClassName, attrText(item)))
@@ -5938,11 +5959,13 @@ local function setupStorage()
         for _, found in ipairs(STO.found) do
             if found.id then
                 STO.typeOf[found.id] = found.name
+                STO.nameOf[found.id] = found.label
             end
             if found.id and STO.addId(found.id) then
                 added += 1
             end
         end
+        FILE.save("auto_hunt_v2_storage_names_" .. player.UserId .. ".json", STO.nameOf)
         if STO.refreshIds then
             STO.refreshIds()
         end
@@ -6013,6 +6036,81 @@ local function setupStorage()
         print(STO.allText)
         STO.status = string.format("SCAN SEMUA: %d nama unik. Tekan COPY LIST lalu tempel ke chat", #order)
     end
+    -- Cari model chest dengan SlotId = id (plot milikmu dulu, lalu plot mana pun)
+    function STO.findChest(id)
+        local plots = workspace:FindFirstChild("Plots")
+        local fallback = nil
+        for _, plotModel in ipairs(plots and plots:GetChildren() or {}) do
+            local placed = plotModel:FindFirstChild("PlacedItems")
+            for _, item in ipairs(placed and placed:GetChildren() or {}) do
+                if tostring(item:GetAttribute("SlotId")) == tostring(id) then
+                    if tostring(item:GetAttribute("OwnerId")) == tostring(player.UserId) then
+                        return item
+                    end
+                    fallback = fallback or item
+                end
+            end
+        end
+        return fallback
+    end
+    -- CEK PROPERTIES: semua isi chest yang dipilih (atribut, value, prompt, posisi) -> F9 + salin
+    function STO.dumpChest()
+        local id = tostring(CFG.storageSel or "")
+        local chest = id ~= "" and STO.findChest(id)
+        if not chest then
+            STO.status = "Chest dengan SlotId " .. id .. " tidak ditemukan (SCAN STORAGE dulu)"
+            return
+        end
+        local function valueText(object)
+            local ok, text = pcall(function()
+                if object:IsA("ValueBase") then
+                    return " = " .. tostring(object.Value)
+                elseif object:IsA("ProximityPrompt") then
+                    return string.format(" | Action=%s Object=%s Key=%s Hold=%s MaxDist=%s Enabled=%s",
+                        object.ActionText, object.ObjectText, tostring(object.KeyboardKeyCode), tostring(object.HoldDuration),
+                        tostring(object.MaxActivationDistance), tostring(object.Enabled))
+                elseif object:IsA("ClickDetector") then
+                    return " | MaxDist=" .. tostring(object.MaxActivationDistance)
+                elseif object:IsA("TextLabel") or object:IsA("TextButton") then
+                    return " | Text=" .. object.Text
+                elseif object:IsA("BasePart") then
+                    return string.format(" | pos (%.1f, %.1f, %.1f)", object.Position.X, object.Position.Y, object.Position.Z)
+                end
+                return ""
+            end)
+            return ok and text or ""
+        end
+        local lines = { "[Auto Hunt V2] PROPERTIES CHEST SlotId " .. id .. ": " .. chest:GetFullName() .. " (" .. chest.ClassName .. ")" }
+        local _, root = C.get()
+        local position = itemPosition(chest)
+        if position then
+            table.insert(lines, string.format("  posisi (%.1f, %.1f, %.1f)%s", position.X, position.Y, position.Z,
+                root and string.format(" | jarak dari kamu %.0f stud", (position - root.Position).Magnitude) or ""))
+        end
+        local attrs = attrText(chest)
+        table.insert(lines, "  atribut: " .. (attrs ~= "" and attrs or "-"))
+        local count = 0
+        for _, object in ipairs(chest:GetDescendants()) do
+            local isPart = object:IsA("BasePart")
+            local childAttrs = attrText(object)
+            -- Part biasa tanpa atribut tidak dicetak (terlalu banyak), sisanya dicetak semua
+            if not isPart or childAttrs ~= "" then
+                count += 1
+                if count > 150 then
+                    table.insert(lines, "  ... dipotong (lebih dari 150)")
+                    break
+                end
+                table.insert(lines, string.format("  %s (%s)%s%s", object:GetFullName():sub(#chest:GetFullName() + 2),
+                    object.ClassName, valueText(object), childAttrs ~= "" and (" | atribut: " .. childAttrs) or ""))
+            end
+        end
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        STO.status = "Properties chest " .. id .. " dicetak ke F9 & disalin (" .. count .. " objek)"
+    end
     function STO.addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -6047,6 +6145,9 @@ local function setupStorage()
     })
     local dropButton = row[2]
     -- OPEN CHEST: buka storage yang sedang dipilih (Remotes.Storage.RequestOpen { slotId }) untuk dicek
+    UI.button(page, "CEK PROPERTIES CHEST (yang dipilih, F9 + salin)", UI.COL.gray, function()
+        STO.dumpChest()
+    end)
     UI.button(page, "OPEN CHEST (storage yang dipilih)", UI.COL.blue, function()
         local id = tostring(CFG.storageSel or "")
         if id == "" then
@@ -6073,9 +6174,9 @@ local function setupStorage()
     local function refreshIds()
         local list = idList()
         local sel = tostring(CFG.storageSel or "")
-        local selType = STO.typeOf[sel]
+        local selLabel = STO.nameOf[sel] or STO.typeOf[sel]
         dropButton.Text = string.format("STORAGE: %s%s (%d) %s", sel ~= "" and sel or "-",
-            selType and (" " .. selType) or "", #list, dropdown.Visible and "^" or "v")
+            selLabel and (" " .. selLabel) or "", #list, dropdown.Visible and "^" or "v")
         UI.clearList(idsFrame)
         if #list == 0 then
             UI.listRow(idsFrame, "Belum ada storage id (tekan SCAN STORAGE)", UI.COL.dim, {})
@@ -6083,8 +6184,9 @@ local function setupStorage()
         end
         for index, id in ipairs(list) do
             local selected = sel == id
-            UI.listRow(idsFrame, string.format("%s%s%s", selected and "> " or "", id,
-                STO.typeOf[id] and (" | " .. STO.typeOf[id]) or ""),
+            local label = STO.nameOf[id] and string.format(" | %s (%s)", STO.nameOf[id], STO.typeOf[id] or "?")
+                or (STO.typeOf[id] and (" | " .. STO.typeOf[id]) or "")
+            UI.listRow(idsFrame, string.format("%s%s%s", selected and "> " or "", id, label),
                 selected and UI.COL.green or UI.COL.text,
                 {
                     { selected and "DIPAKAI" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
