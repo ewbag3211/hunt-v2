@@ -239,6 +239,7 @@ local CFG = {
     farmSeed = "Seed_Corn",
     farmLockCam = false,
     farmJumpAfter = true,    -- tekan spasi 1x tiap selesai panen
+    farmAutoStore = false,   -- setelah panen: sync chest lalu STORE ALL tumpukan 99 ke chest yang belum penuh
     farmToolSlot = 14,       -- quick slot alat gather tanaman, dipakai sebelum panen (0 = mati)
     farmLiveSlot = 16,       -- quick slot alat ternak, dipakai sebelum collect ternak (0 = mati)
     prodAuto = false,        -- PRODUKSI: jalan otomatis tiap prodEvery menit
@@ -363,7 +364,7 @@ local SET = {
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
-        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
+        "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
@@ -4897,6 +4898,13 @@ local function setupFarm()
                     message = message .. string.format(" | tanam %d soil", sent)
                 end
             end
+            -- AUTO SIMPAN: farm BERHENTI di sini (berjalan di alur farm yang sama) sampai simpan selesai
+            if ok and CFG.farmAutoStore and FARM.autoStore then
+                local stored = FARM.autoStore()
+                if stored then
+                    message = message .. " | " .. stored
+                end
+            end
             local nextHarvest = os.clock() + CFG.farmDelay
             while os.clock() < nextHarvest and os.clock() < stayUntil do
                 if stayTime then
@@ -5001,6 +5009,12 @@ local function setupFarm()
             CFG.farmJumpAfter and UI.COL.green or UI.COL.gray
     end, function()
         CFG.farmJumpAfter = not CFG.farmJumpAfter
+    end)
+    UI.toggle(page, function()
+        return "AUTO SIMPAN JAGUNG 99 KE CHEST: " .. (CFG.farmAutoStore and "ON" or "OFF"),
+            CFG.farmAutoStore and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.farmAutoStore = not CFG.farmAutoStore
     end)
     UI.toggle(page, function()
         return "TANAM SETELAH PANEN: " .. (CFG.farmPlantAfter and "ON" or "OFF"),
@@ -6676,6 +6690,16 @@ local function setupStorage()
     task.delay(8, function()
         if ST.alive and CFG.storageAutoCheck and #idList() > 0 then
             STO.checkAll()
+            -- Tas: dibaca dari GUI (perlu tas pernah dibuka sekali sejak masuk game)
+            local bag = STO.readBag(tostring(CFG.storageCategory))
+            local full = 0
+            for _, entry in ipairs(bag) do
+                if entry.count >= 99 then
+                    full += 1
+                end
+            end
+            STO.status = STO.status .. (#bag > 0 and string.format(" | tas: %d slot terisi, %d tumpukan 99", #bag, full)
+                or " | tas belum terbaca: buka tas sekali")
         end
     end)
     -- ---------- ISI TAS (inventory) ----------
@@ -6998,6 +7022,36 @@ local function setupStorage()
             leftover > 0 and string.format(", %d tidak muat (semua chest penuh)", leftover) or "", os.date("%H:%M:%S"))
         print("[Auto Hunt V2] " .. STO.status)
         STO.running = false
+    end
+
+    -- AUTO SIMPAN setelah panen (dipanggil dari alur AUTO FARM, jadi farm otomatis menunggu):
+    -- ada tumpukan 99 di tas -> sync ulang semua chest -> STORE ALL -> kembali panen.
+    -- Paling cepat 1x / 60 dtk supaya tidak bolak-balik buka chest tiap panen.
+    FARM.lastAutoStore = 0
+    function FARM.autoStore()
+        if STO.running or os.clock() - FARM.lastAutoStore < 60 then
+            return nil
+        end
+        local _, category = itemSetting()
+        local full = 0
+        for _, entry in ipairs(STO.readBag(category)) do
+            if entry.count >= FULL_STACK then
+                full += 1
+            end
+        end
+        if full == 0 then
+            return nil
+        end
+        FARM.lastAutoStore = os.clock()
+        C.holdW(false)
+        setStatus(string.format("Simpan ke chest: %d tumpukan 99 | sync chest...", full))
+        STO.checkAll() -- sync ulang isi semua chest dulu
+        if not ST.active then
+            return nil
+        end
+        setStatus("Simpan ke chest: STORE ALL...")
+        STO.storeAll()
+        return STO.status
     end
 
     -- ==========================================================
