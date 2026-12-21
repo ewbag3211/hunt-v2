@@ -5006,8 +5006,11 @@ local function setupFarm()
             setStatus("Quick slot " .. CFG.farmToolSlot .. " dikirim (cek apakah alat terpasang)")
         end)
     end, 28)
-    UI.button(page, "SCAN PLOT", UI.COL.blue, function()
-        FARM.scan()
+    UI.button(page, "SCAN PLOT (+ titik TARGET di posisi ini)", UI.COL.blue, function()
+        -- Scan berhasil -> posisi sekarang langsung jadi titik TARGET (kalau belum ada titik sedekat 3 stud)
+        if FARM.scan() and FARM.addPointIfNew then
+            FARM.addPointIfNew("target")
+        end
     end)
     FARM.plotInfo = UI.info(page, 40)
     UI.toggle(page, function()
@@ -5592,6 +5595,21 @@ local function setupFarm()
         savePaths()
         setStatus(string.format("Titik %d (%s) disimpan", #paths, kind == "walk" and "JALAN" or "TARGET"))
         FARM.refresh()
+    end
+
+    -- Tambah titik hanya kalau belum ada titik lain dalam 3 stud (anti dobel saat scan berulang)
+    function FARM.addPointIfNew(kind)
+        local _, root = C.get()
+        if not root then
+            return
+        end
+        for index, position in ipairs(paths) do
+            if (position - root.Position).Magnitude < 3 then
+                setStatus(string.format("Plot di-scan | titik %d sudah ada di posisi ini", index))
+                return
+            end
+        end
+        FARM.addPoint(kind)
     end
 
     function FARM.saveRoute()
@@ -8352,6 +8370,112 @@ local function setupTree()
         HUNT.toggleApp("tree") -- sama dengan START kiri bawah (hunt/farm dihentikan dulu)
     end)
     TREE.clickInfo = UI.info(page, 28)
+
+    -- ---------- LISTEN: rekam urutan tombol "Chop" / "Stop Chopping" / "Colorful Log" ----------
+    -- Sumber: ProximityPrompt (muncul / hilang / teks berubah) + tombol & label di layar (PlayerGui)
+    -- yang teksnya mengandung "chop" atau "log". Hanya PERUBAHAN yang dicatat, berurutan + jam.
+    UI.section(page, "LISTEN (cek urutan tombol Chop)")
+    local listen = { on = false, lines = {}, conns = {}, last = {} }
+    local function stamp()
+        return string.format("%s.%d", os.date("%H:%M:%S"), math.floor((os.clock() % 1) * 10))
+    end
+    local function note(text)
+        if #listen.lines < 400 then
+            table.insert(listen.lines, stamp() .. "  " .. text)
+        end
+    end
+    local function watchedText(text)
+        local lower = tostring(text or ""):lower()
+        return lower:find("chop", 1, true) or lower:find("log", 1, true)
+    end
+    local listenButton
+    local function stopListen()
+        listen.on = false
+        for _, connection in ipairs(listen.conns) do
+            connection:Disconnect()
+        end
+        listen.conns = {}
+        local text = "[Auto Hunt V2] LISTEN CHOP (" .. #listen.lines .. " kejadian)\n" .. table.concat(listen.lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        setStatus("LISTEN selesai: " .. #listen.lines .. " kejadian (F9 & disalin)")
+    end
+    local function startListen()
+        listen.on, listen.lines, listen.last = true, {}, {}
+        local pps = game:GetService("ProximityPromptService")
+        local function promptText(prompt)
+            return string.format("'%s' / '%s' (key %s, hold %s) di %s", prompt.ActionText, prompt.ObjectText,
+                prompt.KeyboardKeyCode.Name, tostring(prompt.HoldDuration), prompt.Parent and prompt.Parent:GetFullName() or "?")
+        end
+        table.insert(listen.conns, pps.PromptShown:Connect(function(prompt)
+            note("PROMPT MUNCUL  " .. promptText(prompt))
+            -- Teks prompt bisa berganti (Chop -> Stop Chopping) tanpa hilang dulu
+            table.insert(listen.conns, prompt:GetPropertyChangedSignal("ActionText"):Connect(function()
+                if listen.on then
+                    note("PROMPT GANTI   " .. promptText(prompt))
+                end
+            end))
+        end))
+        table.insert(listen.conns, pps.PromptHidden:Connect(function(prompt)
+            note("PROMPT HILANG  " .. promptText(prompt))
+        end))
+        table.insert(listen.conns, pps.PromptTriggered:Connect(function(prompt)
+            note("PROMPT DITEKAN " .. promptText(prompt))
+        end))
+        -- Tombol / label di layar: cek tiap 0.2 dtk, catat yang muncul / hilang / berubah
+        task.spawn(function()
+            local playerGui = player:FindFirstChildOfClass("PlayerGui")
+            while listen.on and ST.alive do
+                local now = {}
+                for _, object in ipairs(playerGui and playerGui:GetDescendants() or {}) do
+                    if (object:IsA("TextButton") or object:IsA("TextLabel")) and object.Visible and watchedText(object.Text)
+                        and not object:IsDescendantOf(gui) then
+                        local ok, shown = pcall(function()
+                            local layer = object:FindFirstAncestorWhichIsA("LayerCollector")
+                            return not layer or layer.Enabled
+                        end)
+                        if not ok or shown then
+                            now[object] = object.Text
+                        end
+                    end
+                end
+                for object, text in pairs(now) do
+                    if listen.last[object] == nil then
+                        note(string.format("LAYAR MUNCUL   '%s' (%s) %s", text, object.ClassName, object:GetFullName()))
+                    elseif listen.last[object] ~= text then
+                        note(string.format("LAYAR GANTI    '%s' -> '%s' %s", listen.last[object], text, object:GetFullName()))
+                    end
+                end
+                for object, text in pairs(listen.last) do
+                    if now[object] == nil then
+                        note(string.format("LAYAR HILANG   '%s' %s", text, object:GetFullName()))
+                    end
+                end
+                listen.last = now
+                task.wait(0.2)
+            end
+        end)
+        setStatus("LISTEN jalan: tebang pohon seperti biasa, lalu tekan STOP LISTEN")
+    end
+    -- Script ditutup / reload saat LISTEN jalan: putus semua koneksi LISTEN (anti bocor memori)
+    gui.Destroying:Connect(function()
+        listen.on = false
+        for _, connection in ipairs(listen.conns) do
+            connection:Disconnect()
+        end
+        listen.conns = {}
+    end)
+    listenButton = UI.button(page, "LISTEN (rekam tombol Chop)", UI.COL.orange, function()
+        if listen.on then
+            stopListen()
+        else
+            startListen()
+        end
+        listenButton.Text = listen.on and "STOP LISTEN & SALIN" or "LISTEN (rekam tombol Chop)"
+        listenButton.BackgroundColor3 = listen.on and UI.COL.red or UI.COL.orange
+    end)
 
     -- ENCHANT
     page = UI.page("ENCHANT", 2)
