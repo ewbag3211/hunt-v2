@@ -6205,6 +6205,168 @@ local function setupStorage()
             STO.peeking = false
         end)
     end
+    -- CEK INVENTORY: cari di mana data tas/inventory disimpan di sisi kamu:
+    --   atribut Player, isi Player (Folder / Value, bukan GUI & script), folder data di ReplicatedStorage
+    --   yang bernama UserId / username / "Inventory" / "Data", dan remote di Remotes.Inventory.
+    function STO.dumpInventory()
+        local lines = { "[Auto Hunt V2] CEK INVENTORY " .. player.Name .. " (" .. player.UserId .. ")" }
+        local attrs = attrText(player)
+        table.insert(lines, "  atribut Player: " .. (attrs ~= "" and attrs or "-"))
+        local count = 0
+        local function walk(root, label)
+            for _, object in ipairs(root:GetDescendants()) do
+                if count > 250 then
+                    return
+                end
+                local skip = object:IsA("LuaSourceContainer") or object:IsA("GuiBase") or object:IsA("UIBase")
+                    or object:FindFirstAncestorOfClass("PlayerGui") or object:FindFirstAncestorOfClass("PlayerScripts")
+                    or object:FindFirstAncestorWhichIsA("Backpack") and object:IsA("BasePart")
+                if not skip and not (root == player and player.Character and object:IsDescendantOf(player.Character)) then
+                    local extra = ""
+                    if object:IsA("ValueBase") then
+                        extra = " = " .. tostring(object.Value)
+                    end
+                    local a = attrText(object)
+                    if object:IsA("ValueBase") or object:IsA("Folder") or object:IsA("Configuration")
+                        or object:IsA("Tool") or a ~= "" then
+                        count += 1
+                        table.insert(lines, string.format("  %s%s (%s)%s%s", label, object:GetFullName(), object.ClassName,
+                            extra, a ~= "" and (" | atribut: " .. a) or ""))
+                    end
+                end
+            end
+        end
+        walk(player, "")
+        local rs = game:GetService("ReplicatedStorage")
+        for _, child in ipairs(rs:GetChildren()) do
+            local lower = child.Name:lower()
+            if child.Name == tostring(player.UserId) or child.Name == player.Name or lower:find("inventory")
+                or lower:find("playerdata") or lower == "data" or lower:find("profiles") then
+                walk(child, "[RS] ")
+            end
+        end
+        local remotes = rs:FindFirstChild("Remotes")
+        local inv = remotes and remotes:FindFirstChild("Inventory")
+        if inv then
+            local names = {}
+            for _, remote in ipairs(inv:GetChildren()) do
+                table.insert(names, remote.Name .. " (" .. remote.ClassName .. ")")
+            end
+            table.insert(lines, "  remote di Inventory: " .. table.concat(names, ", "))
+        end
+        if count == 0 then
+            table.insert(lines, "  (tidak ada data inventory yang terlihat di Player / ReplicatedStorage)")
+        end
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        STO.status = string.format("CEK INVENTORY: %d objek. Hasil di F9 & disalin", count)
+    end
+    -- REKAM: dengarkan SEMUA RemoteEvent di Remotes.Storage + Remotes.Inventory (OnClientEvent, bukan hook)
+    -- selama kamu membuka chest SECARA MANUAL di game. STOP = salin semua data yang masuk +
+    -- teks jendela storage/chest/inventory yang terlihat di layar (PlayerGui).
+    STO.recording = false
+    function STO.startRecord()
+        if STO.recording then
+            return
+        end
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        if not remotes then
+            STO.status = "Folder Remotes tidak ditemukan"
+            return
+        end
+        STO.recording = true
+        STO.recLines = { "[Auto Hunt V2] REKAM STORAGE (mulai " .. os.date("%H:%M:%S") .. ")" }
+        STO.recConns = {}
+        STO.recCount = 0
+        for _, folderName in ipairs({ "Storage", "Inventory" }) do
+            local folder = remotes:FindFirstChild(folderName)
+            for _, remote in ipairs(folder and folder:GetDescendants() or {}) do
+                if remote:IsA("RemoteEvent") then
+                    table.insert(STO.recConns, remote.OnClientEvent:Connect(function(...)
+                        if #STO.recLines > 400 then
+                            return
+                        end
+                        STO.recCount += 1
+                        table.insert(STO.recLines, string.format("<< %s.%s (%s) %d data:", folderName, remote.Name,
+                            os.date("%H:%M:%S"), select("#", ...)))
+                        for index, value in ipairs({ ... }) do
+                            table.insert(STO.recLines, "  [" .. index .. "]")
+                            dumpValue(value, 0, STO.recLines, "    ")
+                        end
+                    end))
+                end
+            end
+        end
+        STO.status = string.format("REKAM jalan (%d remote didengar). Buka chest manual, lalu STOP & SALIN",
+            #STO.recConns)
+    end
+    -- Teks yang terlihat di jendela bernama storage / chest / trunk / inventory / bag di PlayerGui
+    local function guiSnapshot(lines)
+        local playerGui = player:FindFirstChildOfClass("PlayerGui")
+        if not playerGui then
+            return
+        end
+        local words = { "storage", "chest", "trunk", "inventory", "bag", "backpack" }
+        local seen = 0
+        for _, object in ipairs(playerGui:GetDescendants()) do
+            if object:IsA("GuiObject") and object.Visible then
+                local lower = object.Name:lower()
+                local match = false
+                for _, word in ipairs(words) do
+                    if lower:find(word, 1, true) then
+                        match = true
+                        break
+                    end
+                end
+                if match and (object:IsA("Frame") or object:IsA("ScrollingFrame") or object:IsA("CanvasGroup")) then
+                    seen += 1
+                    if seen > 6 then
+                        break
+                    end
+                    table.insert(lines, "  [GUI] " .. object:GetFullName())
+                    local count = 0
+                    for _, child in ipairs(object:GetDescendants()) do
+                        if (child:IsA("TextLabel") or child:IsA("TextButton")) and child.Visible and child.Text ~= "" then
+                            count += 1
+                            if count > 120 then
+                                table.insert(lines, "    ... dipotong")
+                                break
+                            end
+                            table.insert(lines, string.format("    %s = %s", child:GetFullName():sub(#object:GetFullName() + 2),
+                                child.Text))
+                        end
+                    end
+                end
+            end
+        end
+        if seen == 0 then
+            table.insert(lines, "  [GUI] tidak ada jendela storage/inventory yang terlihat saat STOP")
+        end
+    end
+    function STO.stopRecord()
+        if not STO.recording then
+            return
+        end
+        STO.recording = false
+        for _, connection in ipairs(STO.recConns or {}) do
+            connection:Disconnect()
+        end
+        STO.recConns = {}
+        if STO.recCount == 0 then
+            table.insert(STO.recLines, "(tidak ada data masuk lewat Remotes.Storage / Remotes.Inventory)")
+        end
+        table.insert(STO.recLines, "-- JENDELA DI LAYAR SAAT STOP:")
+        guiSnapshot(STO.recLines)
+        local text = table.concat(STO.recLines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        STO.status = string.format("REKAM selesai: %d data masuk. Hasil di F9 & disalin", STO.recCount)
+    end
     function STO.addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -6242,9 +6404,24 @@ local function setupStorage()
     UI.button(page, "CEK PROPERTIES CHEST (yang dipilih, F9 + salin)", UI.COL.gray, function()
         STO.dumpChest()
     end)
-    UI.button(page, "CEK ISI STORAGE (yang dipilih, F9 + salin)", UI.COL.purple, function()
-        STO.peek()
-    end)
+    local recordRow = UI.buttonRow(page, {
+        { "MULAI REKAM (lalu buka chest manual)", UI.COL.orange, function()
+            if STO.recording then
+                STO.stopRecord()
+            else
+                STO.startRecord()
+            end
+        end },
+    })
+    STO.recordButton = recordRow[1]
+    UI.buttonRow(page, {
+        { "CEK ISI STORAGE", UI.COL.purple, function()
+            STO.peek()
+        end },
+        { "CEK INVENTORY", UI.COL.purple, function()
+            STO.dumpInventory()
+        end },
+    })
     UI.button(page, "OPEN CHEST (storage yang dipilih)", UI.COL.blue, function()
         local id = tostring(CFG.storageSel or "")
         if id == "" then
@@ -6401,12 +6578,18 @@ local function setupStorage()
                     and string.format("\nAuto berikutnya %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
                 takeButton.Text = STO.running and "STOP" or "AMBIL SEKARANG"
                 takeButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
+                STO.recordButton.Text = STO.recording and string.format("STOP & SALIN (%d data masuk)", STO.recCount or 0)
+                    or "MULAI REKAM (lalu buka chest manual)"
+                STO.recordButton.BackgroundColor3 = STO.recording and UI.COL.red or UI.COL.orange
                 depositButton.Text = STO.running and "STOP" or "SIMPAN SEKARANG"
                 depositButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
             end
             task.wait(0.5)
         end
         STO.running = false
+        if STO.recording then
+            STO.stopRecord()
+        end
     end)
 end
 setupStorage()
