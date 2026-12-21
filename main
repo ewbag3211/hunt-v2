@@ -6883,8 +6883,16 @@ local function setupStorage()
         local playerGui = player:FindFirstChildOfClass("PlayerGui")
         local panel = playerGui and playerGui:FindFirstChild("BackpackPanel", true)
         local label = panel and panel:FindFirstChild("CapacityLabel", true)
-        local used, max = label and label.Text:match("(%d+)%s*/%s*(%d+)")
-        return tonumber(used), tonumber(max)
+        if not label then
+            return nil, nil
+        end
+        -- (catatan: "a and f()" cuma mengambil 1 nilai, jadi match dipanggil terpisah)
+        local used, max = label.Text:match("(%d+)%s*/%s*(%d+)")
+        used, max = tonumber(used), tonumber(max)
+        if not used or not max then
+            return nil, nil
+        end
+        return used, max
     end
     local function moveRemote()
         local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
