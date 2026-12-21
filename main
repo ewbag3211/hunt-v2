@@ -3327,6 +3327,7 @@ local UI = {
         { key = "farm", label = "AUTO FARM" },
         { key = "tree", label = "AUTO TREE" },
         { key = "graphic", label = "GRAPHIC" },
+        { key = "save", label = "SAVE / RELOAD" },
     },
     currentApp = "hunt", buildApp = "hunt",
     sidebars = {}, appButtons = {}, pageApp = {}, appFirstTab = {}, appLastTab = {},
@@ -3592,17 +3593,32 @@ do
         TextXAlignment = Enum.TextXAlignment.Left,
     }, titleBar)
     -- Pilihan fitur (menu atas)
+    -- Pilih menu lewat DROPDOWN: tombol "AUTO HUNT  v" -> daftar semua menu
+    UI.appDropButton = UI.round(UI.make("TextButton", {
+        Size = UDim2.new(0, 220, 0, 24), Position = UDim2.new(0, 92, 0, 6),
+        BackgroundColor3 = UI.COL.blue, Text = "AUTO HUNT  v", TextColor3 = Color3.fromRGB(255, 255, 255),
+        Font = Enum.Font.GothamBold, TextSize = 12,
+    }, titleBar), 5)
+    UI.appMenu = UI.round(UI.make("Frame", {
+        Size = UDim2.new(0, 220, 0, #UI.APPS * 30 + 8), Position = UDim2.new(0, 92, 0, 34),
+        BackgroundColor3 = UI.COL.panel, Visible = false, ZIndex = 20,
+    }, UI.main), 6)
+    UI.make("UIStroke", { Color = UI.COL.stroke, Thickness = 1 }, UI.appMenu)
     for index, app in ipairs(UI.APPS) do
         local button = UI.round(UI.make("TextButton", {
-            Size = UDim2.new(0, 84, 0, 24), Position = UDim2.new(0, 92 + (index - 1) * 88, 0, 6),
+            Size = UDim2.new(1, -8, 0, 26), Position = UDim2.new(0, 4, 0, 4 + (index - 1) * 30),
             BackgroundColor3 = UI.COL.item, Text = app.label, TextColor3 = Color3.fromRGB(255, 255, 255),
-            Font = Enum.Font.GothamBold, TextSize = 11,
-        }, titleBar), 5)
+            Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 21,
+        }, UI.appMenu), 5)
         UI.appButtons[app.key] = button
         UI.connect(button.Activated, function()
+            UI.appMenu.Visible = false
             UI.showApp(app.key)
         end)
     end
+    UI.connect(UI.appDropButton.Activated, function()
+        UI.appMenu.Visible = not UI.appMenu.Visible
+    end)
     UI.minButton = UI.round(UI.make("TextButton", {
         Size = UDim2.new(0, 28, 0, 24), Position = UDim2.new(1, -68, 0, 6), BackgroundColor3 = UI.COL.gray,
         Text = "_", TextColor3 = Color3.fromRGB(255, 255, 255), Font = Enum.Font.GothamBold, TextSize = 14,
@@ -3685,6 +3701,11 @@ function UI.showApp(app)
     end
     for key, button in pairs(UI.appButtons) do
         button.BackgroundColor3 = key == app and UI.COL.blue or UI.COL.item
+    end
+    for _, entry in ipairs(UI.APPS) do
+        if entry.key == app and UI.appDropButton then
+            UI.appDropButton.Text = entry.label .. "  v"
+        end
     end
     local tab = UI.appLastTab[app] or UI.appFirstTab[app]
     if tab then
@@ -4323,7 +4344,8 @@ end
 -- TAB SAVE (profil)
 -- ==========================================================
 do
-    local page = UI.page("SAVE", 6)
+    UI.buildApp = "save" -- menu sendiri: SAVE / RELOAD
+    local page = UI.page("SAVE", 1)
     -- RELOAD: unduh versi terbaru dari URL (GitHub raw), tutup script ini dengan bersih, jalankan yang baru
     UI.section(page, "RELOAD SCRIPT (ambil versi terbaru)")
     local reloadSaved = FILE.load("auto_hunt_v2_reload.json") or {}
@@ -4370,6 +4392,7 @@ do
     UI.profileList = UI.list(page)
     UI.section(page, "AKUN -> PROFIL (auto-load saat script dijalankan)")
     UI.accountList = UI.list(page)
+    UI.buildApp = "hunt"
 end
 
 -- Profil dimuat: kolom "nama profil" & "auto-load untuk akun" diisi profil itu,
@@ -6023,6 +6046,25 @@ local function setupStorage()
         end },
     })
     local dropButton = row[2]
+    -- OPEN CHEST: buka storage yang sedang dipilih (Remotes.Storage.RequestOpen { slotId }) untuk dicek
+    UI.button(page, "OPEN CHEST (storage yang dipilih)", UI.COL.blue, function()
+        local id = tostring(CFG.storageSel or "")
+        if id == "" then
+            setStatus("Pilih storage dulu")
+            return
+        end
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Storage")
+        local event = folder and folder:FindFirstChild("RequestOpen")
+        if not event then
+            setStatus("Remote Storage.RequestOpen tidak ditemukan")
+            return
+        end
+        local ok, err = pcall(function()
+            event:FireServer({ slotId = id })
+        end)
+        setStatus(ok and ("Buka storage " .. id) or ("Gagal buka storage: " .. tostring(err)))
+    end)
     -- Isi dropdown (tersembunyi sampai tombol STORAGE ditekan)
     dropdown = UI.list(page)
     dropdown.Visible = false
