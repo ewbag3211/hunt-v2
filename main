@@ -5773,7 +5773,13 @@ local function setupStorage()
     -- Cari plot-mu (terdekat), lalu barang di PlacedItems yang namanya mirip storage.
     -- Id = atribut berisi "slot"/"id" > value SlotId > angka di akhir nama (sama seperti kandang ternak).
     -- Semua nama barang di plot + atributnya dicetak ke F9 (dan disalin) supaya bisa dicek manual.
-    local STORAGE_WORDS = { "storage", "chest", "crate", "box", "barrel", "locker", "cabinet", "warehouse", "silo" }
+    local STORAGE_WORDS = { "storage", "chest", "trunk", "crate", "box", "barrel", "locker", "cabinet", "warehouse", "silo" }
+    -- Jenis storage yang pasti (dari SCAN SEMUA WORKSPACE): PlacedItems.<nama> dengan atribut SlotId
+    local STORAGE_TYPES = {
+        Deco_WoodenTrunk = "Wooden Trunk",
+        Deco_MimicChest = "Mimic Chest",
+        Deco_RuneChest = "Rune Chest",
+    }
     local function itemPosition(item)
         if item:IsA("Model") then
             return item:GetPivot().Position
@@ -5830,29 +5836,46 @@ local function setupStorage()
             STO.status = not plots and "workspace.Plots tidak ada" or "Karakter belum siap"
             return
         end
-        local best, bestDistance = nil, math.huge
+        -- Plot MILIKMU: barang di PlacedItems punya atribut OwnerId = UserId akunmu.
+        -- Kalau tidak ketemu (atribut beda), pakai plot terdekat dari karakter.
+        local best, bestDistance, how = nil, math.huge, "milikmu (OwnerId)"
         for _, plotModel in ipairs(plots:GetChildren()) do
             local placed = plotModel:FindFirstChild("PlacedItems")
             for _, item in ipairs(placed and placed:GetChildren() or {}) do
-                local position = itemPosition(item)
-                local distance = position and AREA.flatDist(position, root.Position)
-                if distance and distance < bestDistance then
-                    best, bestDistance = plotModel, distance
+                if tostring(item:GetAttribute("OwnerId")) == tostring(player.UserId) then
+                    best = plotModel
+                    break
+                end
+            end
+            if best then
+                break
+            end
+        end
+        if not best then
+            how = "terdekat"
+            for _, plotModel in ipairs(plots:GetChildren()) do
+                local placed = plotModel:FindFirstChild("PlacedItems")
+                for _, item in ipairs(placed and placed:GetChildren() or {}) do
+                    local position = itemPosition(item)
+                    local distance = position and AREA.flatDist(position, root.Position)
+                    if distance and distance < bestDistance then
+                        best, bestDistance = plotModel, distance
+                    end
                 end
             end
         end
         if not best then
-            STO.status = "Tidak ada plot dengan PlacedItems (berdiri di plot-mu)"
+            STO.status = "Tidak ada plot dengan PlacedItems"
             return
         end
-        local lines = { "[Auto Hunt V2] SCAN STORAGE di " .. best:GetFullName() .. ":" }
+        local lines = { "[Auto Hunt V2] SCAN STORAGE di " .. best:GetFullName() .. " (plot " .. how .. "):" }
         local others = {}
         for _, item in ipairs(best.PlacedItems:GetChildren()) do
             local name = item.Name
             local inner = item:FindFirstChildWhichIsA("Model")
-            if looksStorage(name) or (inner and looksStorage(inner.Name)) then
+            if STORAGE_TYPES[name] or looksStorage(name) or (inner and looksStorage(inner.Name)) then
                 local id, from = storageIdOf(item)
-                table.insert(STO.found, { name = name, id = id, from = from })
+                table.insert(STO.found, { name = STORAGE_TYPES[name] or name, id = id, from = from })
                 table.insert(lines, string.format("  STORAGE %s -> id %s (%s) | %s", name, tostring(id), from, attrText(item)))
             else
                 table.insert(others, string.format("  lain: %s (%s) | %s", name, item.ClassName, attrText(item)))
@@ -5871,7 +5894,20 @@ local function setupStorage()
         pcall(function()
             setclipboard(text)
         end)
-        STO.status = string.format("%s: %d storage ditemukan (detail di F9 & disalin)", best.Name, #STO.found)
+        -- Urut menurut id, lalu semua id OTOMATIS masuk daftar STORAGE ID
+        table.sort(STO.found, function(a, b)
+            return (tonumber(a.id) or math.huge) < (tonumber(b.id) or math.huge)
+        end)
+        local added = 0
+        for _, found in ipairs(STO.found) do
+            if found.id and STO.addId(found.id) then
+                added += 1
+            end
+        end
+        if STO.refreshIds then
+            STO.refreshIds()
+        end
+        STO.status = string.format("%s (%s): %d storage, %d id baru ditambahkan", best.Name, how, #STO.found, added)
         if STO.refreshFound then
             STO.refreshFound()
         end
@@ -6018,7 +6054,7 @@ local function setupStorage()
         print(STO.allText)
         STO.status = string.format("SCAN SEMUA: %d nama unik. Tekan COPY LIST lalu tempel ke chat", #order)
     end
-    local function addId(id)
+    function STO.addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
             if existing == id then
@@ -6032,6 +6068,7 @@ local function setupStorage()
         saveIds(list)
         return true
     end
+    local addId = STO.addId
 
     -- ---------- MENU ----------
     UI.buildApp = "farm"
