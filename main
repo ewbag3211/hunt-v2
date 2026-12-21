@@ -259,7 +259,8 @@ local CFG = {
     storageEvery = 10,     -- STORAGE: auto tiap ... menit
     storageDepFrom = 11,   -- STORAGE (inv > storage): slot inventory mulai
     storageDepCount = 20,  -- STORAGE (inv > storage): jumlah slot (11 + 20 = slot 11-30)
-    storageDepQty = 99,    -- STORAGE (inv > storage): quantity per slot
+    storageDepQty = 99,
+    storageScanRadius = 20, -- SCAN DEKAT KARAKTER: radius (stud)    -- STORAGE (inv > storage): quantity per slot
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
     prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
@@ -346,7 +347,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageScanRadius = { min = 3, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -5875,6 +5876,86 @@ local function setupStorage()
             STO.refreshFound()
         end
     end
+    -- SCAN DEKAT KARAKTER: semua model di workspace dalam radius (bukan karakter pemain),
+    -- dengan atribut + teks ProximityPrompt. Yang mirip storage masuk daftar hasil.
+    function STO.scanNear()
+        STO.found = {}
+        local _, root = C.get()
+        if not root then
+            STO.status = "Karakter belum siap"
+            return
+        end
+        local radius = CFG.storageScanRadius
+        local models = {}
+        local function topModel(part)
+            local node = part
+            while node.Parent and node.Parent ~= workspace and node.Parent:IsA("Model") do
+                node = node.Parent
+            end
+            return node
+        end
+        local function isCharacter(model)
+            return model:FindFirstChildOfClass("Humanoid") ~= nil or Players:GetPlayerFromCharacter(model) ~= nil
+        end
+        for _, object in ipairs(workspace:GetDescendants()) do
+            if object:IsA("BasePart") then
+                local distance = (object.Position - root.Position).Magnitude
+                if distance <= radius then
+                    local model = topModel(object)
+                    if not isCharacter(model) and model ~= workspace.Terrain then
+                        local current = models[model]
+                        if not current or distance < current then
+                            models[model] = distance
+                        end
+                    end
+                end
+            end
+        end
+        local list = {}
+        for model, distance in pairs(models) do
+            table.insert(list, { model = model, distance = distance })
+        end
+        table.sort(list, function(a, b)
+            return a.distance < b.distance
+        end)
+        local lines = { string.format("[Auto Hunt V2] SCAN DEKAT KARAKTER (radius %d stud, %d objek):", radius, #list) }
+        for index, entry in ipairs(list) do
+            if index > 50 then
+                table.insert(lines, "  ... " .. (#list - 50) .. " lagi (kecilkan radius)")
+                break
+            end
+            local model = entry.model
+            local prompts = {}
+            for _, prompt in ipairs(model:GetDescendants()) do
+                if prompt:IsA("ProximityPrompt") then
+                    table.insert(prompts, string.format("%s/%s", prompt.ActionText, prompt.ObjectText))
+                end
+            end
+            local promptText = table.concat(prompts, "; ")
+            local attrs = attrText(model)
+            local parentAttrs = model.Parent and model.Parent ~= workspace and attrText(model.Parent) or ""
+            table.insert(lines, string.format("  %.0f stud | %s (%s)%s%s%s", entry.distance, model:GetFullName(),
+                model.ClassName, attrs ~= "" and (" | atribut: " .. attrs) or "",
+                parentAttrs ~= "" and (" | atribut induk: " .. parentAttrs) or "",
+                promptText ~= "" and (" | prompt: " .. promptText) or ""))
+            if looksStorage(model.Name) or looksStorage(promptText) or looksStorage(model.Parent and model.Parent.Name or "") then
+                local id, from = storageIdOf(model)
+                if not id and model.Parent and model.Parent ~= workspace then
+                    id, from = storageIdOf(model.Parent)
+                end
+                table.insert(STO.found, { name = model.Name, id = id, from = from })
+            end
+        end
+        local text = table.concat(lines, "\n")
+        print(text)
+        pcall(function()
+            setclipboard(text)
+        end)
+        STO.status = string.format("Dekat karakter: %d objek, %d mirip storage (lengkap di F9 & disalin)", #list, #STO.found)
+        if STO.refreshFound then
+            STO.refreshFound()
+        end
+    end
     local function addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -5966,6 +6047,10 @@ local function setupStorage()
             setStatus(string.format("%d storage id ditambahkan", added))
         end },
     })
+    UI.field(page, "storageScanRadius", "Radius scan dekat karakter (stud)")
+    UI.button(page, "SCAN DEKAT KARAKTER (berdiri di depan storage)", UI.COL.purple, function()
+        STO.scanNear()
+    end)
     foundFrame = UI.list(page)
     function STO.refreshFound()
         UI.clearList(foundFrame)
