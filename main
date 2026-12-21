@@ -259,8 +259,7 @@ local CFG = {
     storageEvery = 10,     -- STORAGE: auto tiap ... menit
     storageDepFrom = 11,   -- STORAGE (inv > storage): slot inventory mulai
     storageDepCount = 20,  -- STORAGE (inv > storage): jumlah slot (11 + 20 = slot 11-30)
-    storageDepQty = 99,
-    storageScanRadius = 20, -- SCAN DEKAT KARAKTER: radius (stud)    -- STORAGE (inv > storage): quantity per slot
+    storageDepQty = 99,    -- STORAGE (inv > storage): quantity per slot
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
     prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
@@ -347,7 +346,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageScanRadius = { min = 3, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -4325,6 +4324,19 @@ end
 -- ==========================================================
 do
     local page = UI.page("SAVE", 6)
+    -- RELOAD: unduh versi terbaru dari URL (GitHub raw), tutup script ini dengan bersih, jalankan yang baru
+    UI.section(page, "RELOAD SCRIPT (ambil versi terbaru)")
+    local reloadSaved = FILE.load("auto_hunt_v2_reload.json") or {}
+    local urlBox = UI.textBox(page, "URL raw GitHub, misal https://raw.githubusercontent.com/.../auto_hunt_v2.lua")
+    urlBox.Text = tostring((getgenv and getgenv().AutoHuntV2URL) or reloadSaved.url or "")
+    UI.connect(urlBox.FocusLost, function()
+        local url = urlBox.Text:match("^%s*(.-)%s*$")
+        FILE.save("auto_hunt_v2_reload.json", { url = url })
+    end)
+    UI.button(page, "RELOAD SCRIPT", UI.COL.orange, function()
+        HUNT.reload(urlBox.Text)
+    end)
+
     UI.section(page, "PROFIL SEKARANG")
     UI.profileInfo = UI.info(page, 44)
 
@@ -5828,6 +5840,7 @@ local function setupStorage()
         return nil, "tidak ketemu"
     end
     STO.found = {}
+    STO.typeOf = {} -- [id] = "Wooden Trunk" (dari SCAN STORAGE, untuk dropdown)
     function STO.scan()
         STO.found = {}
         local _, root = C.get()
@@ -5900,6 +5913,9 @@ local function setupStorage()
         end)
         local added = 0
         for _, found in ipairs(STO.found) do
+            if found.id then
+                STO.typeOf[found.id] = found.name
+            end
             if found.id and STO.addId(found.id) then
                 added += 1
             end
@@ -5908,86 +5924,6 @@ local function setupStorage()
             STO.refreshIds()
         end
         STO.status = string.format("%s (%s): %d storage, %d id baru ditambahkan", best.Name, how, #STO.found, added)
-        if STO.refreshFound then
-            STO.refreshFound()
-        end
-    end
-    -- SCAN DEKAT KARAKTER: semua model di workspace dalam radius (bukan karakter pemain),
-    -- dengan atribut + teks ProximityPrompt. Yang mirip storage masuk daftar hasil.
-    function STO.scanNear()
-        STO.found = {}
-        local _, root = C.get()
-        if not root then
-            STO.status = "Karakter belum siap"
-            return
-        end
-        local radius = CFG.storageScanRadius
-        local models = {}
-        local function topModel(part)
-            local node = part
-            while node.Parent and node.Parent ~= workspace and node.Parent:IsA("Model") do
-                node = node.Parent
-            end
-            return node
-        end
-        local function isCharacter(model)
-            return model:FindFirstChildOfClass("Humanoid") ~= nil or Players:GetPlayerFromCharacter(model) ~= nil
-        end
-        for _, object in ipairs(workspace:GetDescendants()) do
-            if object:IsA("BasePart") then
-                local distance = (object.Position - root.Position).Magnitude
-                if distance <= radius then
-                    local model = topModel(object)
-                    if not isCharacter(model) and model ~= workspace.Terrain then
-                        local current = models[model]
-                        if not current or distance < current then
-                            models[model] = distance
-                        end
-                    end
-                end
-            end
-        end
-        local list = {}
-        for model, distance in pairs(models) do
-            table.insert(list, { model = model, distance = distance })
-        end
-        table.sort(list, function(a, b)
-            return a.distance < b.distance
-        end)
-        local lines = { string.format("[Auto Hunt V2] SCAN DEKAT KARAKTER (radius %d stud, %d objek):", radius, #list) }
-        for index, entry in ipairs(list) do
-            if index > 50 then
-                table.insert(lines, "  ... " .. (#list - 50) .. " lagi (kecilkan radius)")
-                break
-            end
-            local model = entry.model
-            local prompts = {}
-            for _, prompt in ipairs(model:GetDescendants()) do
-                if prompt:IsA("ProximityPrompt") then
-                    table.insert(prompts, string.format("%s/%s", prompt.ActionText, prompt.ObjectText))
-                end
-            end
-            local promptText = table.concat(prompts, "; ")
-            local attrs = attrText(model)
-            local parentAttrs = model.Parent and model.Parent ~= workspace and attrText(model.Parent) or ""
-            table.insert(lines, string.format("  %.0f stud | %s (%s)%s%s%s", entry.distance, model:GetFullName(),
-                model.ClassName, attrs ~= "" and (" | atribut: " .. attrs) or "",
-                parentAttrs ~= "" and (" | atribut induk: " .. parentAttrs) or "",
-                promptText ~= "" and (" | prompt: " .. promptText) or ""))
-            if looksStorage(model.Name) or looksStorage(promptText) or looksStorage(model.Parent and model.Parent.Name or "") then
-                local id, from = storageIdOf(model)
-                if not id and model.Parent and model.Parent ~= workspace then
-                    id, from = storageIdOf(model.Parent)
-                end
-                table.insert(STO.found, { name = model.Name, id = id, from = from })
-            end
-        end
-        local text = table.concat(lines, "\n")
-        print(text)
-        pcall(function()
-            setclipboard(text)
-        end)
-        STO.status = string.format("Dekat karakter: %d objek, %d mirip storage (lengkap di F9 & disalin)", #list, #STO.found)
         if STO.refreshFound then
             STO.refreshFound()
         end
@@ -6073,25 +6009,46 @@ local function setupStorage()
     -- ---------- MENU ----------
     UI.buildApp = "farm"
     local page = UI.page("STORAGE", 6)
-    UI.section(page, "STORAGE ID (beda tiap akun)")
-    UI.note(page, "Tambah id storage akun ini (mis. 34), lalu tekan PILIH pada storage yang mau diambil isinya.", 30)
-    local addBox = UI.textBox(page, "id storage, misal 34")
-    local listFrame
+    UI.section(page, "STORAGE (beda tiap akun)")
+    UI.note(page, "SCAN STORAGE = cari Wooden Trunk / Mimic Chest / Rune Chest di plot-mu, id otomatis masuk. "
+        .. "Pilih storage lewat dropdown.", 30)
+    local dropdown, idsFrame
+    local row = UI.buttonRow(page, {
+        { "SCAN STORAGE", UI.COL.purple, function()
+            STO.scan()
+        end },
+        { "STORAGE: -", UI.COL.item, function()
+            dropdown.Visible = not dropdown.Visible
+            STO.refreshIds()
+        end },
+    })
+    local dropButton = row[2]
+    -- Isi dropdown (tersembunyi sampai tombol STORAGE ditekan)
+    dropdown = UI.list(page)
+    dropdown.Visible = false
+    idsFrame = UI.list(dropdown)
+    local addBox = UI.textBox(dropdown, "tambah manual: id storage, misal 33")
     local function refreshIds()
-        UI.clearList(listFrame)
         local list = idList()
+        local sel = tostring(CFG.storageSel or "")
+        local selType = STO.typeOf[sel]
+        dropButton.Text = string.format("STORAGE: %s%s (%d) %s", sel ~= "" and sel or "-",
+            selType and (" " .. selType) or "", #list, dropdown.Visible and "^" or "v")
+        UI.clearList(idsFrame)
         if #list == 0 then
-            UI.listRow(listFrame, "Belum ada storage id", UI.COL.dim, {})
+            UI.listRow(idsFrame, "Belum ada storage id (tekan SCAN STORAGE)", UI.COL.dim, {})
             return
         end
         for index, id in ipairs(list) do
-            local selected = tostring(CFG.storageSel) == id
-            UI.listRow(listFrame, (selected and "> DIPAKAI: " or "Storage ") .. id,
+            local selected = sel == id
+            UI.listRow(idsFrame, string.format("%s%s%s", selected and "> " or "", id,
+                STO.typeOf[id] and (" | " .. STO.typeOf[id]) or ""),
                 selected and UI.COL.green or UI.COL.text,
                 {
-                    { selected and "DIPILIH" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
+                    { selected and "DIPAKAI" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
                         CFG.storageSel = id
                         SET.save()
+                        dropdown.Visible = false -- tutup setelah memilih
                         refreshIds()
                     end, 64 },
                     { "X", UI.COL.red, function()
@@ -6106,49 +6063,18 @@ local function setupStorage()
                 }, index)
         end
     end
-    UI.button(page, "+ TAMBAH STORAGE ID", UI.COL.green, function()
+    UI.button(dropdown, "+ TAMBAH MANUAL", UI.COL.green, function()
         local id = addBox.Text:match("^%s*(.-)%s*$")
         if id == "" or id:find("[,%s]") then
             setStatus("Isi id storage dulu (tanpa spasi / koma)")
             return
         end
-        local list = idList()
-        for _, existing in ipairs(list) do
-            if existing == id then
-                setStatus("Storage " .. id .. " sudah ada")
-                return
-            end
+        if not addId(id) then
+            setStatus("Storage " .. id .. " sudah ada")
+            return
         end
-        table.insert(list, id)
-        if tostring(CFG.storageSel or "") == "" then
-            CFG.storageSel = id -- yang pertama otomatis dipilih
-        end
-        saveIds(list)
         addBox.Text = ""
         refreshIds()
-    end)
-    listFrame = UI.list(page)
-
-    UI.section(page, "SCAN STORAGE (berdiri di plot-mu)")
-    local foundFrame
-    UI.buttonRow(page, {
-        { "SCAN STORAGE", UI.COL.purple, function()
-            STO.scan()
-        end },
-        { "TAMBAH SEMUA", UI.COL.green, function()
-            local added = 0
-            for _, found in ipairs(STO.found) do
-                if found.id and addId(found.id) then
-                    added += 1
-                end
-            end
-            refreshIds()
-            setStatus(string.format("%d storage id ditambahkan", added))
-        end },
-    })
-    UI.field(page, "storageScanRadius", "Radius scan dekat karakter (stud)")
-    UI.button(page, "SCAN DEKAT KARAKTER (berdiri di depan storage)", UI.COL.purple, function()
-        STO.scanNear()
     end)
     UI.buttonRow(page, {
         { "SCAN SEMUA WORKSPACE", UI.COL.orange, function()
@@ -6166,28 +6092,6 @@ local function setupStorage()
             setStatus(string.format("List disalin (%d karakter)", #STO.allText))
         end },
     })
-    foundFrame = UI.list(page)
-    function STO.refreshFound()
-        UI.clearList(foundFrame)
-        if #STO.found == 0 then
-            UI.listRow(foundFrame, "Tidak ada storage terdeteksi. Cek F9 (daftar barang plot)", UI.COL.dim, {})
-            return
-        end
-        for index, found in ipairs(STO.found) do
-            UI.listRow(foundFrame, string.format("%s | id %s", found.name, found.id or "?"),
-                found.id and UI.COL.text or UI.COL.dim,
-                found.id and {
-                    { "+", UI.COL.green, function()
-                        if addId(found.id) then
-                            refreshIds()
-                            setStatus("Storage " .. found.id .. " ditambahkan")
-                        else
-                            setStatus("Storage " .. found.id .. " sudah ada")
-                        end
-                    end, 30 },
-                } or {}, index)
-        end
-    end
 
     UI.section(page, "AMBIL DARI STORAGE (storage > inventory)")
     local function textSetting(key, placeholder, label)
@@ -6583,9 +6487,9 @@ local function setupGraphic()
                 end
             end
         end
-        object:GetPropertyChangedSignal("Enabled"):Connect(recheck)
+        UI.connect(object:GetPropertyChangedSignal("Enabled"), recheck) -- diputus saat script ditutup / reload
         if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail") then
-            object:GetPropertyChangedSignal("Transparency"):Connect(recheck)
+            UI.connect(object:GetPropertyChangedSignal("Transparency"), recheck)
         end
     end
     local function weatherOne(object, off)
@@ -7505,6 +7409,10 @@ function HUNT.exit()
     end
     HUNT.stop("Script dimatikan")
     ST.alive = false
+    pcall(C.releaseAll) -- lepas W / Shift / E / 3 yang mungkin masih ditahan
+    pcall(function()
+        game:GetService("RunService"):UnbindFromRenderStep("AutoHuntV2Move")
+    end)
     for _, connection in ipairs(conns) do
         connection:Disconnect()
     end
@@ -7515,6 +7423,50 @@ function HUNT.exit()
     _G.StopAutoHuntV2 = nil
 end
 _G.StopAutoHuntV2 = HUNT.exit
+
+-- RELOAD SCRIPT: unduh dulu & cek bisa dikompilasi. Kalau gagal, script lama TETAP jalan.
+-- Kalau berhasil: settingan disimpan, script lama ditutup bersih (koneksi diputus, GUI dihapus,
+-- loop berhenti, tombol dilepas), baru script baru dijalankan -> tidak menumpuk di memori.
+function HUNT.reload(url)
+    url = tostring(url or ""):match("^%s*(.-)%s*$")
+    if url == "" then
+        setStatus("Isi URL script dulu (tab SAVE)")
+        return
+    end
+    if HUNT.reloading then
+        return
+    end
+    HUNT.reloading = true
+    setStatus("Mengunduh script terbaru...")
+    task.spawn(function()
+        -- ?t=waktu supaya tidak dapat versi lama dari cache GitHub
+        local separator = url:find("?", 1, true) and "&" or "?"
+        local ok, source = pcall(function()
+            return game:HttpGet(url .. separator .. "t=" .. tostring(os.time()))
+        end)
+        if not ok or type(source) ~= "string" or #source < 1000 then
+            setStatus("Gagal unduh: " .. tostring(ok and "isi kosong / bukan script" or source))
+            HUNT.reloading = false
+            return
+        end
+        local fn, err = loadstring(source)
+        if not fn then
+            setStatus("Script baru ERROR, tidak dimuat: " .. tostring(err))
+            print("[Auto Hunt V2] reload gagal kompilasi: " .. tostring(err))
+            HUNT.reloading = false
+            return
+        end
+        FILE.save("auto_hunt_v2_reload.json", { url = url })
+        pcall(SET.save)
+        print("[Auto Hunt V2] RELOAD: menutup versi lama...")
+        HUNT.exit()
+        task.wait(1) -- beri waktu loop lama berhenti
+        if getgenv then
+            getgenv().AutoHuntV2URL = url
+        end
+        task.spawn(fn)
+    end)
+end
 
 -- START di window = fitur yang sedang dibuka di menu atas
 -- Menu yang dibuka -> fitur START (GRAPHIC tidak punya fitur sendiri: START = AUTO HUNT)
