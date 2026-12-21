@@ -6345,15 +6345,15 @@ local function setupStorage()
         STO.recLines = { "[Auto Hunt V2] REKAM INVENTORY (mulai " .. os.date("%H:%M:%S") .. ")" }
         STO.recConns = {}
         STO.recCount = 0
-        -- Semua folder remote KECUALI Storage (sudah diketahui) & Combat (terlalu ramai).
-        -- Tiap remote dicetak lengkap maks 3x, selebihnya cuma dihitung (supaya tidak banjir).
+        -- SEMUA RemoteEvent di seluruh ReplicatedStorage (termasuk Storage), kecuali folder Combat
+        -- (terlalu ramai). Tiap remote dicetak lengkap maks 3x, selebihnya cuma dihitung.
         local perRemote = {}
         STO.recSeen = perRemote
-        for _, folder in ipairs(remotes:GetChildren()) do
-            local folderName = folder.Name
-            local remoteList = folder:IsA("RemoteEvent") and { folder } or folder:GetDescendants()
-            for _, remote in ipairs(folderName ~= "Storage" and folderName ~= "Combat" and remoteList or {}) do
-                if remote:IsA("RemoteEvent") then
+        local rs = game:GetService("ReplicatedStorage")
+        for _, remote in ipairs(rs:GetDescendants()) do
+            if remote:IsA("RemoteEvent") and not remote:GetFullName():find("Remotes.Combat", 1, true) then
+                local folderName = remote.Parent and remote.Parent.Name or "?"
+                do
                     table.insert(STO.recConns, remote.OnClientEvent:Connect(function(...)
                         local key = folderName .. "." .. remote.Name
                         perRemote[key] = (perRemote[key] or 0) + 1
@@ -6435,6 +6435,40 @@ local function setupStorage()
         end
         table.sort(counts)
         table.insert(STO.recLines, "-- JUMLAH PER REMOTE: " .. table.concat(counts, ", "))
+        table.insert(STO.recLines, "-- SLOT TAS (atribut / ikon tiap slot, untuk cari ItemId):")
+        pcall(function()
+            local playerGui = player:FindFirstChildOfClass("PlayerGui")
+            local container = playerGui and playerGui:FindFirstChild("BackpackContainer", true)
+            local shown = 0
+            for _, holder in ipairs(container and container:GetChildren() or {}) do
+                for _, slot in ipairs(holder:GetChildren()) do
+                    if slot:IsA("GuiObject") and slot.Name:match("^Slot_%d+") and shown < 30 then
+                        shown += 1
+                        local info = { holder.Name .. "." .. slot.Name }
+                        local attrs = attrText(slot)
+                        if attrs ~= "" then
+                            table.insert(info, "atribut: " .. attrs)
+                        end
+                        for _, child in ipairs(slot:GetDescendants()) do
+                            local a = attrText(child)
+                            if a ~= "" then
+                                table.insert(info, child.Name .. " atribut: " .. a)
+                            end
+                            if (child:IsA("ImageLabel") or child:IsA("ImageButton")) and child.Image ~= "" then
+                                table.insert(info, child.Name .. " ikon: " .. child.Image)
+                            end
+                            if child:IsA("ValueBase") then
+                                table.insert(info, child.Name .. " = " .. tostring(child.Value))
+                            end
+                        end
+                        table.insert(STO.recLines, "  " .. table.concat(info, " | "))
+                    end
+                end
+            end
+            if shown == 0 then
+                table.insert(STO.recLines, "  (BackpackContainer tidak ditemukan / tas belum pernah dibuka)")
+            end
+        end)
         table.insert(STO.recLines, "-- JENDELA DI LAYAR SAAT STOP:")
         guiSnapshot(STO.recLines)
         local text = table.concat(STO.recLines, "\n")
