@@ -169,7 +169,8 @@ local CFG = {
     -- ===== AUTO TREE =====
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
-    treeAutoChop = true,   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
+    treeAutoChop = true,
+    treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
     treePlayerRadius = 10, -- ENCHANT: pohon TERISI kalau ada pemain lain sedekat ini
     treeNearDist = 20,     -- ENCHANT: baris pohon berlatar kuning kalau kamu sedekat ini
@@ -356,7 +357,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -8312,7 +8313,7 @@ local function setupTree()
             elseif state == nil then
                 TREE.clickStatus = string.format("Menunggu tombol Chop (%dx chop)", chops)
             end
-            task.wait(0.3)
+            task.wait(math.max(CFG.treeChopCheck, 0.1))
         end
     end
     function TREE.startClick()
@@ -8390,6 +8391,7 @@ local function setupTree()
     local page = UI.page("CLICKER", 1)
     UI.section(page, "AUTO CHOP")
     UI.note(page, "Tekan F hanya saat tombol 'Chop' muncul, diam saat 'Stop Chopping'. START kiri bawah = start/stop.", 30)
+    UI.field(page, "treeChopCheck", "Cek tombol Chop tiap ... dtk (device lemah: 1-2)")
     UI.toggle(page, function()
         return "KUNCI KAMERA & KARAKTER: " .. (CFG.treeLock and "ON" or "OFF"), CFG.treeLock and UI.COL.green or UI.COL.gray
     end, function()
