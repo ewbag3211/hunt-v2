@@ -260,6 +260,9 @@ local CFG = {
     storageDepFrom = 11,   -- STORAGE (inv > storage): slot inventory mulai
     storageDepCount = 20,  -- STORAGE (inv > storage): jumlah slot (11 + 20 = slot 11-30)
     storageDepQty = 99,    -- STORAGE (inv > storage): quantity per slot
+    defaultApp = "hunt",
+    storageAutoCheck = true, -- STORAGE: cek isi semua chest otomatis saat script dimuat   -- menu yang langsung terbuka saat script dimuat (SAVE > DEFAULT MENU)
+    storageCap = 20,       -- STORAGE: kapasitas slot per chest (Capacity: x/20)
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
     prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
@@ -346,7 +349,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -363,7 +366,7 @@ local SET = {
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
-        "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
+        "defaultApp", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -4359,6 +4362,40 @@ do
         HUNT.reload(urlBox.Text)
     end)
 
+    -- DEFAULT MENU: dropdown pilih menu yang terbuka saat script dimuat
+    UI.section(page, "DEFAULT MENU (terbuka saat script dimuat)")
+    local defaultButton, defaultList
+    local function appLabel(key)
+        for _, entry in ipairs(UI.APPS) do
+            if entry.key == key then
+                return entry.label
+            end
+        end
+        return "AUTO HUNT"
+    end
+    local function refreshDefault()
+        defaultButton.Text = "DEFAULT MENU: " .. appLabel(CFG.defaultApp) .. (defaultList.Visible and "  ^" or "  v")
+    end
+    defaultButton = UI.button(page, "", UI.COL.blue, function()
+        defaultList.Visible = not defaultList.Visible
+        refreshDefault()
+    end)
+    defaultList = UI.list(page)
+    defaultList.Visible = false
+    for index, entry in ipairs(UI.APPS) do
+        UI.listRow(defaultList, entry.label, UI.COL.text, {
+            { "PILIH", UI.COL.blue, function()
+                CFG.defaultApp = entry.key
+                SET.save()
+                defaultList.Visible = false
+                refreshDefault()
+                setStatus("Default menu: " .. entry.label)
+            end, 64 },
+        }, index)
+    end
+    refreshDefault()
+    table.insert(UI.toggleUpdaters, refreshDefault) -- ikut berubah saat LOAD profil
+
     UI.section(page, "PROFIL SEKARANG")
     UI.profileInfo = UI.info(page, 44)
 
@@ -5711,7 +5748,33 @@ local function setupStorage()
         end
         STO.running = true
         local sent = 0
-        for slot = from, to do
+        -- Isi chest sudah diketahui (Sync)? -> HANYA slot yang berisi item itu, dengan itemId & kategori
+        -- yang benar. Belum diketahui -> buka dulu; kalau tetap tidak ada data, pakai cara lama (dari..sampai).
+        if not STO.contents[storageId] then
+            STO.status = "Cek isi storage dulu..."
+            STO.openAndWait(storageId)
+        end
+        local targets = {}
+        local content = STO.contents[storageId]
+        if content then
+            for _, entry in ipairs(content.slots or {}) do
+                local number = tonumber(entry.slot) or 0
+                if entry.itemId == item and number >= from and number <= to then
+                    table.insert(targets, entry.slot)
+                    category = entry.category
+                end
+            end
+            if #targets == 0 then
+                STO.status = string.format("%s tidak berisi %s (slot %d-%d)", STO.nameOf[storageId] or storageId, item, from, to)
+                STO.running = false
+                return
+            end
+        else
+            for slot = from, to do
+                table.insert(targets, slot)
+            end
+        end
+        for index, slot in ipairs(targets) do
             if not STO.running or not ST.alive then
                 break
             end
@@ -5735,7 +5798,8 @@ local function setupStorage()
             end
             sent += 1
             STO.sent += 1
-            STO.status = string.format("Ambil %s | storage %s | slot %d/%d", item, storageId, slot, to)
+            STO.status = string.format("Ambil %s | %s | slot %s (%d/%d)", item, STO.nameOf[storageId] or storageId,
+                tostring(slot), index, #targets)
             local untilTime = os.clock() + math.max(CFG.storageGap, 0.2)
             while STO.running and ST.alive and os.clock() < untilTime do
                 task.wait(0.1)
@@ -6367,6 +6431,178 @@ local function setupStorage()
         end)
         STO.status = string.format("REKAM selesai: %d data masuk. Hasil di F9 & disalin", STO.recCount)
     end
+    -- ---------- ISI STORAGE (dari Remotes.Storage.Sync) ----------
+    -- Tiap chest dibuka (manual atau lewat script), server mengirim Sync:
+    --   { Name = "Corn 7", SlotId = 34, Storage = { Material = { [slot] = { ItemId, Quantity } }, ... } }
+    -- Disimpan di STO.contents[id] = { name, used, items = { [ItemId] = jumlah }, at }
+    STO.contents = {}
+    function STO.onSync(data)
+        if type(data) ~= "table" or data.SlotId == nil then
+            return
+        end
+        local id = tostring(data.SlotId)
+        local used, items, slots = 0, {}, {}
+        for categoryName, category in pairs(type(data.Storage) == "table" and data.Storage or {}) do
+            if type(category) == "table" then
+                for slot, entry in pairs(category) do
+                    if type(entry) == "table" and entry.ItemId then
+                        used += 1
+                        items[entry.ItemId] = (items[entry.ItemId] or 0) + (tonumber(entry.Quantity) or 0)
+                        table.insert(slots, { slot = tonumber(slot) or slot, itemId = entry.ItemId,
+                            quantity = tonumber(entry.Quantity) or 0, category = tostring(categoryName) })
+                    end
+                end
+            end
+        end
+        table.sort(slots, function(a, b)
+            return (tonumber(a.slot) or 0) < (tonumber(b.slot) or 0)
+        end)
+        STO.contents[id] = { name = data.Name, used = used, items = items, slots = slots, at = os.clock() }
+        if type(data.Name) == "string" and data.Name ~= "" then
+            STO.nameOf[id] = data.Name
+        end
+        if STO.refreshIds then
+            STO.refreshIds()
+        end
+    end
+    -- Teks "12/20" atau "?" (belum dicek)
+    function STO.usageText(id)
+        local content = STO.contents[id]
+        if not content then
+            return "?/" .. math.floor(CFG.storageCap)
+        end
+        return string.format("%d/%d%s", content.used, math.floor(CFG.storageCap),
+            content.used >= CFG.storageCap and " PENUH" or "")
+    end
+    -- Buka satu chest lewat RequestOpen lalu tunggu Sync-nya (maks 3 dtk). true = data masuk
+    function STO.openAndWait(id)
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Storage")
+        local open = folder and folder:FindFirstChild("RequestOpen")
+        if not open then
+            return false
+        end
+        local before = STO.contents[id] and STO.contents[id].at or 0
+        C.pauseGate()
+        pcall(function()
+            open:FireServer({ slotId = id })
+        end)
+        local deadline = os.clock() + 3
+        while os.clock() < deadline and ST.alive do
+            local content = STO.contents[id]
+            if content and content.at > before then
+                return true
+            end
+            task.wait(0.1)
+        end
+        return false
+    end
+    -- CEK SEMUA STORAGE: buka tiap chest di daftar satu per satu, catat isinya
+    function STO.checkAll()
+        if STO.running then
+            return
+        end
+        STO.running = true
+        local list = idList()
+        local ok, lines = 0, { "[Auto Hunt V2] ISI SEMUA STORAGE:" }
+        for index, id in ipairs(list) do
+            if not STO.running or not ST.alive then
+                break
+            end
+            STO.status = string.format("Cek storage %d/%d: %s", index, #list, STO.nameOf[id] or id)
+            if STO.openAndWait(id) then
+                ok += 1
+            end
+            local content = STO.contents[id]
+            local parts = {}
+            for itemId, quantity in pairs(content and content.items or {}) do
+                table.insert(parts, itemId .. " x" .. quantity)
+            end
+            table.insert(lines, string.format("  %s (id %s): %s | %s", STO.nameOf[id] or "?", id, STO.usageText(id),
+                content and (#parts > 0 and table.concat(parts, ", ") or "kosong") or "tidak ada balasan"))
+            task.wait(math.max(CFG.storageGap, 0.5))
+        end
+        print(table.concat(lines, "\n"))
+        STO.running = false
+        STO.status = string.format("Cek selesai: %d/%d storage terbaca (detail di F9)", ok, #list)
+    end
+    -- STORE: simpan slot inventory [mulai .. mulai+jumlah-1] ke storage yang BELUM PENUH, berurutan.
+    -- Storage yang isinya belum diketahui dicek dulu. Penuh -> lanjut storage berikutnya.
+    function STO.store()
+        if STO.running then
+            return
+        end
+        local item = tostring(CFG.storageItem):match("^%s*(.-)%s*$")
+        local category = tostring(CFG.storageCategory):match("^%s*(.-)%s*$")
+        local from = math.floor(CFG.storageDepFrom)
+        local to = from + math.floor(CFG.storageDepCount) - 1
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Storage")
+        local move = folder and folder:FindFirstChild("RequestMove")
+        if not move or item == "" or category == "" then
+            STO.status = not move and "Remote Storage.RequestMove tidak ditemukan" or "Cek item / kategori"
+            return
+        end
+        STO.running = true
+        local slot, sent = from, 0
+        for _, id in ipairs(idList()) do
+            if slot > to or not STO.running or not ST.alive then
+                break
+            end
+            if not STO.contents[id] then
+                STO.status = "Cek isi " .. (STO.nameOf[id] or id) .. " dulu..."
+                STO.openAndWait(id)
+            end
+            local content = STO.contents[id]
+            local free = content and (math.floor(CFG.storageCap) - content.used) or 0
+            while free > 0 and slot <= to and STO.running and ST.alive do
+                C.pauseGate()
+                pcall(function()
+                    move:FireServer({
+                        sourceSlot = slot,
+                        fromStorage = false,
+                        category = category,
+                        quantity = math.floor(CFG.storageDepQty),
+                        slotId = id,
+                        itemId = item,
+                    })
+                end)
+                sent += 1
+                free -= 1
+                STO.status = string.format("STORE slot inv %d > %s (sisa %d slot kosong)", slot, STO.nameOf[id] or id, free)
+                slot += 1
+                local untilTime = os.clock() + math.max(CFG.storageGap, 0.2)
+                while STO.running and ST.alive and os.clock() < untilTime do
+                    task.wait(0.1)
+                end
+            end
+            if content and STO.running then
+                STO.openAndWait(id) -- perbarui isi chest ini setelah diisi
+            end
+        end
+        local leftover = to - slot + 1
+        STO.status = string.format("STORE selesai: %d slot dikirim%s | %s", sent,
+            leftover > 0 and string.format(", %d slot tidak muat (semua storage penuh)", leftover) or "", os.date("%H:%M:%S"))
+        print("[Auto Hunt V2] " .. STO.status)
+        STO.running = false
+    end
+    -- Saat script dimuat: isi semua storage di daftar dicek otomatis (di belakang) kalau toggle ON
+    task.delay(8, function()
+        if ST.alive and CFG.storageAutoCheck and #idList() > 0 then
+            STO.checkAll()
+        end
+    end)
+    -- Dengarkan Sync terus (OnClientEvent biasa, bukan hook) supaya buka chest manual juga tercatat
+    task.spawn(function()
+        local remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 20)
+        local folder = remotes and remotes:WaitForChild("Storage", 20)
+        local sync = folder and folder:WaitForChild("Sync", 20)
+        if sync and sync:IsA("RemoteEvent") then
+            UI.connect(sync.OnClientEvent, function(data)
+                pcall(STO.onSync, data)
+            end)
+        end
+    end)
     function STO.addId(id)
         local list = idList()
         for _, existing in ipairs(list) do
@@ -6449,8 +6685,9 @@ local function setupStorage()
         local list = idList()
         local sel = tostring(CFG.storageSel or "")
         local selLabel = STO.nameOf[sel] or STO.typeOf[sel]
-        dropButton.Text = string.format("STORAGE: %s %s", sel == "" and "-"
-            or (selLabel and string.format("%s (%s)", selLabel, sel) or sel), dropdown.Visible and "^" or "v")
+        dropButton.Text = string.format("STORAGE: %s %s %s", sel == "" and "-"
+            or (selLabel and string.format("%s (%s)", selLabel, sel) or sel), sel ~= "" and STO.usageText(sel) or "",
+            dropdown.Visible and "^" or "v")
         UI.clearList(idsFrame)
         if #list == 0 then
             UI.listRow(idsFrame, "Belum ada storage id (tekan SCAN STORAGE)", UI.COL.dim, {})
@@ -6459,9 +6696,11 @@ local function setupStorage()
         for index, id in ipairs(list) do
             local selected = sel == id
             local label = STO.nameOf[id] or STO.typeOf[id]
-            UI.listRow(idsFrame, string.format("%s%s", selected and "> " or "",
-                label and string.format("%s  (id %s)", label, id) or ("id " .. id)),
-                selected and UI.COL.green or UI.COL.text,
+            local content = STO.contents[id]
+            local full = content and content.used >= CFG.storageCap
+            UI.listRow(idsFrame, string.format("%s%s | %s", selected and "> " or "",
+                label and string.format("%s  (id %s)", label, id) or ("id " .. id), STO.usageText(id)),
+                selected and UI.COL.green or (full and Color3.fromRGB(255, 130, 130) or UI.COL.text),
                 {
                     { selected and "DIPAKAI" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
                         CFG.storageSel = id
@@ -6551,6 +6790,29 @@ local function setupStorage()
     UI.field(page, "storageDepFrom", "Slot inventory mulai")
     UI.field(page, "storageDepCount", "Jumlah slot")
     UI.field(page, "storageDepQty", "Quantity per slot")
+    UI.field(page, "storageCap", "Kapasitas slot per chest")
+    UI.toggle(page, function()
+        return "CEK ISI SEMUA CHEST SAAT SCRIPT DIMUAT: " .. (CFG.storageAutoCheck and "ON" or "OFF"),
+            CFG.storageAutoCheck and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.storageAutoCheck = not CFG.storageAutoCheck
+    end)
+    UI.buttonRow(page, {
+        { "CEK SEMUA STORAGE", UI.COL.purple, function()
+            if not STO.running then
+                task.spawn(STO.checkAll)
+            end
+        end },
+        { "STORE (ke yang belum penuh)", UI.COL.green, function()
+            if STO.running then
+                STO.running = false
+                STO.status = "Dihentikan"
+            else
+                task.spawn(STO.store)
+            end
+        end },
+    })
+    UI.note(page, "SIMPAN SEKARANG di bawah = semua ke 1 storage yang dipilih (tanpa cek penuh).", 18)
     local depositButton = UI.button(page, "SIMPAN SEKARANG", UI.COL.blue, function()
         if STO.running then
             STO.running = false
@@ -8161,7 +8423,7 @@ do
         end
     end
 end
-UI.showApp("hunt")
+UI.showApp(CFG.defaultApp or "hunt") -- SAVE > DEFAULT MENU
 UI.refreshArea()
 
 -- Loop utama
