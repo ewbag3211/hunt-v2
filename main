@@ -262,6 +262,11 @@ local CFG = {
     storageDepCount = 20,  -- STORAGE (inv > storage): jumlah slot (11 + 20 = slot 11-30)
     storageDepQty = 99,    -- STORAGE (inv > storage): quantity per slot
     defaultApp = "hunt",
+    webhookUrl = "",         -- WEBHOOK: URL webhook Discord
+    webhookBag = true,       -- WEBHOOK: kirim isi backpack (Material)
+    webhookStorage = true,   -- WEBHOOK: kirim isi storage
+    webhookAuto = false,     -- WEBHOOK: update otomatis
+    webhookEvery = 2,        -- WEBHOOK: tiap ... menit
     storageAutoCheck = true, -- STORAGE: cek isi semua chest otomatis saat script dimuat   -- menu yang langsung terbuka saat script dimuat (SAVE > DEFAULT MENU)
     storageCap = 20,       -- STORAGE: kapasitas slot per chest (Capacity: x/20)
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
@@ -350,7 +355,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -367,7 +372,7 @@ local SET = {
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
-        "defaultApp", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
+        "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -3331,6 +3336,7 @@ local UI = {
         { key = "farm", label = "AUTO FARM" },
         { key = "tree", label = "AUTO TREE" },
         { key = "graphic", label = "GRAPHIC" },
+        { key = "webhook", label = "WEBHOOK" },
         { key = "save", label = "SAVE / RELOAD" },
     },
     currentApp = "hunt", buildApp = "hunt",
@@ -7239,6 +7245,315 @@ local function setupStorage()
     end)
 end
 setupStorage()
+
+-- ==========================================================
+-- WEBHOOK DISCORD: SATU pesan yang terus DIEDIT (bukan pesan baru tiap update)
+--   POST ...?wait=true -> simpan id pesan -> berikutnya PATCH .../messages/<id>
+-- Isi: kepala (username, status online, backpack & storage penuh/belum) + 1 embed per item
+-- (ikon item sebagai thumbnail). Discord: maks 10 embed per pesan.
+-- ==========================================================
+local function setupWebhook()
+    local HttpService = game:GetService("HttpService")
+    local STO = FARM.storage
+    local WH = { status = "Belum pernah kirim", busy = false }
+    local STATE_FILE = "auto_hunt_v2_webhook_" .. player.UserId .. ".json"
+    local state = FILE.load(STATE_FILE) or {}
+    local thumbs = {} -- [assetId] = url gambar
+    local startedAt = os.time()
+
+    local function httpRequest(options)
+        local fn = (syn and syn.request) or (http and http.request) or http_request or request
+        if not fn then
+            return nil, "executor tidak punya fungsi request"
+        end
+        local ok, response = pcall(fn, options)
+        if not ok then
+            return nil, tostring(response)
+        end
+        return response
+    end
+    local function cleanUrl(url)
+        url = tostring(url or ""):match("^%s*(.-)%s*$")
+        return (url:gsub("%?.*$", ""):gsub("/+$", ""))
+    end
+
+    -- rbxassetid://123 -> URL gambar (API thumbnail Roblox), di-cache
+    local function resolveThumbs(assetIds)
+        local need = {}
+        for id in pairs(assetIds) do
+            if thumbs[id] == nil then
+                table.insert(need, id)
+            end
+        end
+        if #need == 0 then
+            return
+        end
+        local ok, body = pcall(function()
+            return game:HttpGet("https://thumbnails.roblox.com/v1/assets?assetIds=" .. table.concat(need, ",")
+                .. "&returnPolicy=PlaceHolder&size=150x150&format=Png&isCircular=false")
+        end)
+        local data = ok and select(2, pcall(HttpService.JSONDecode, HttpService, body))
+        for _, entry in ipairs(type(data) == "table" and type(data.data) == "table" and data.data or {}) do
+            if entry.targetId and entry.imageUrl then
+                thumbs[tostring(entry.targetId)] = entry.imageUrl
+            end
+        end
+        for _, id in ipairs(need) do
+            if thumbs[id] == nil then
+                thumbs[id] = false -- jangan diminta ulang terus
+            end
+        end
+    end
+    local function assetId(icon)
+        return icon and tostring(icon):match("(%d+)")
+    end
+    local function prettyName(itemId)
+        if not itemId then
+            return "Item ?"
+        end
+        local name = tostring(itemId):gsub("^Harvest_", ""):gsub("^Mat_", ""):gsub("_", " ")
+        return name
+    end
+    -- itemId -> ikon (kebalikan catatan ikon tas)
+    local function iconOfItem(itemId)
+        for icon, id in pairs(STO.iconToItem or {}) do
+            if id == itemId then
+                return icon
+            end
+        end
+        return nil
+    end
+
+    -- Susun isi pesan
+    local function buildPayload()
+        local category = tostring(CFG.storageCategory)
+        local embeds, assets = {}, {}
+        local now = os.time()
+
+        -- BACKPACK: dikelompokkan per ikon (jenis item)
+        local bagGroups, bagOrder = {}, {}
+        local used, max = STO.bagCapacity()
+        if CFG.webhookBag then
+            for _, entry in ipairs(STO.readBag(category)) do
+                local key = entry.itemId or entry.icon or ("slot" .. entry.slot)
+                if not bagGroups[key] then
+                    bagGroups[key] = { itemId = entry.itemId, icon = entry.icon, total = 0, stacks = 0 }
+                    table.insert(bagOrder, key)
+                end
+                bagGroups[key].total += entry.count
+                bagGroups[key].stacks += 1
+                local id = assetId(entry.icon)
+                if id then
+                    assets[id] = true
+                end
+            end
+        end
+        -- STORAGE: total per item = JUMLAH TUMPUKAN (slot), bukan jumlah biji
+        local storeItems, storeOrder = {}, {}
+        local storeUsed, storeCap, fullChests, chests = 0, 0, 0, 0
+        if CFG.webhookStorage then
+            for _, id in ipairs((function()
+                local list = {}
+                for sid in tostring(CFG.storageIds or ""):gmatch("[^,%s]+") do
+                    table.insert(list, sid)
+                end
+                return list
+            end)()) do
+                local content = STO.contents[id]
+                if content then
+                    chests += 1
+                    storeUsed += content.used
+                    storeCap += STO.cap(id)
+                    if content.used >= STO.cap(id) then
+                        fullChests += 1
+                    end
+                    for _, slot in ipairs(content.slots or {}) do
+                        local item = storeItems[slot.itemId]
+                        if not item then
+                            item = { stacks = 0, total = 0 }
+                            storeItems[slot.itemId] = item
+                            table.insert(storeOrder, slot.itemId)
+                        end
+                        item.stacks += 1
+                        item.total += slot.quantity
+                    end
+                end
+            end
+            for _, itemId in ipairs(storeOrder) do
+                local id = assetId(iconOfItem(itemId))
+                if id then
+                    assets[id] = true
+                end
+            end
+        end
+        resolveThumbs(assets)
+
+        -- Kepala
+        local bagFull = used and max and used >= max
+        local fields = {}
+        if CFG.webhookBag then
+            table.insert(fields, {
+                name = "Backpack",
+                value = used and string.format("%s %s (%d/%d)", bagFull and "🔴" or "🟢", bagFull and "FULL" or "Belum full",
+                    used, max) or "❔ belum terbaca (buka tas sekali)",
+                inline = true,
+            })
+        end
+        if CFG.webhookStorage then
+            local storeFull = storeCap > 0 and storeUsed >= storeCap
+            table.insert(fields, {
+                name = "Storage",
+                value = chests > 0 and string.format("%s %s (%d/%d slot, %d/%d chest penuh)", storeFull and "🔴" or "🟢",
+                    storeFull and "FULL" or "Belum full", storeUsed, storeCap, fullChests, chests) or "❔ belum dicek",
+                inline = true,
+            })
+        end
+        local running = ST.active and (ST.app == "farm" and "AUTO FARM" or "AUTO HUNT")
+            or (TREE.clicking and "AUTO TREE" or "idle")
+        table.insert(embeds, {
+            title = player.Name,
+            description = string.format("🟢 **Online** | %s%s\nUpdate: <t:%d:R> | jalan sejak <t:%d:R>",
+                running, ST.paused and " (PAUSE)" or "", now, startedAt),
+            color = 0x2ecc71,
+            fields = fields,
+        })
+        -- Item backpack
+        for _, key in ipairs(bagOrder) do
+            if #embeds >= 10 then
+                break
+            end
+            local group = bagGroups[key]
+            local id = assetId(group.icon)
+            table.insert(embeds, {
+                title = "🎒 " .. prettyName(group.itemId),
+                description = string.format("**%d** (%d slot)", group.total, group.stacks),
+                color = 0x3498db,
+                thumbnail = id and thumbs[id] and { url = thumbs[id] } or nil,
+            })
+        end
+        -- Item storage
+        for _, itemId in ipairs(storeOrder) do
+            if #embeds >= 10 then
+                break
+            end
+            local item = storeItems[itemId]
+            local id = assetId(iconOfItem(itemId))
+            table.insert(embeds, {
+                title = "📦 " .. prettyName(itemId),
+                description = string.format("Stock: **%d** tumpukan (%d total)", item.stacks, item.total),
+                color = 0xe67e22,
+                thumbnail = id and thumbs[id] and { url = thumbs[id] } or nil,
+            })
+        end
+        return { content = "", embeds = embeds }
+    end
+
+    -- Kirim / edit pesan
+    function WH.send(forceNew)
+        if WH.busy then
+            return
+        end
+        local url = cleanUrl(CFG.webhookUrl)
+        if not url:find("discord", 1, true) or not url:find("/webhooks/", 1, true) then
+            WH.status = "Isi URL webhook Discord dulu"
+            return
+        end
+        WH.busy = true
+        local ok, payload = pcall(buildPayload)
+        if not ok then
+            WH.status = "Gagal menyusun pesan: " .. tostring(payload)
+            WH.busy = false
+            return
+        end
+        local body = HttpService:JSONEncode(payload)
+        local headers = { ["Content-Type"] = "application/json" }
+        if state.url ~= url then
+            state = { url = url } -- URL berubah = pesan baru
+        end
+        local response, err
+        if state.id and not forceNew then
+            response, err = httpRequest({ Url = url .. "/messages/" .. state.id, Method = "PATCH", Headers = headers, Body = body })
+            local code = response and (response.StatusCode or response.Status)
+            if code == 404 then
+                state.id = nil -- pesan dihapus di Discord: buat baru
+                response = nil
+            end
+        end
+        if not state.id or forceNew then
+            response, err = httpRequest({ Url = url .. "?wait=true", Method = "POST", Headers = headers, Body = body })
+            local decoded = response and response.Body and select(2, pcall(HttpService.JSONDecode, HttpService, response.Body))
+            if type(decoded) == "table" and decoded.id then
+                state.id = tostring(decoded.id)
+                FILE.save(STATE_FILE, state)
+            end
+        end
+        local code = response and (response.StatusCode or response.Status)
+        if response and code and code < 300 then
+            WH.status = "Terkirim " .. os.date("%H:%M:%S") .. (state.id and (" (pesan " .. state.id .. ")") or "")
+        else
+            WH.status = "Gagal kirim: " .. tostring(err or code or "tanpa balasan")
+        end
+        WH.busy = false
+    end
+
+    -- ---------- MENU ----------
+    UI.buildApp = "webhook"
+    local page = UI.page("WEBHOOK", 1)
+    UI.section(page, "DISCORD WEBHOOK (1 pesan, diedit terus)")
+    local urlBox = UI.textBox(page, "URL webhook Discord: https://discord.com/api/webhooks/...")
+    urlBox.Text = tostring(CFG.webhookUrl or "")
+    UI.connect(urlBox.FocusLost, function()
+        CFG.webhookUrl = urlBox.Text:match("^%s*(.-)%s*$")
+        SET.save()
+    end)
+    UI.section(page, "ISI PESAN (centang yang dikirim)")
+    UI.note(page, "Username & status online selalu ikut. Status jadi 'offline' kalau waktu Update berhenti bergerak.", 30)
+    UI.toggle(page, function()
+        return (CFG.webhookBag and "[x] " or "[  ] ") .. "BACKPACK (item Material + penuh/belum)",
+            CFG.webhookBag and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.webhookBag = not CFG.webhookBag
+    end)
+    UI.toggle(page, function()
+        return (CFG.webhookStorage and "[x] " or "[  ] ") .. "STORAGE (stok tumpukan + penuh/belum)",
+            CFG.webhookStorage and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.webhookStorage = not CFG.webhookStorage
+    end)
+    UI.section(page, "KIRIM")
+    UI.toggle(page, function()
+        return "AUTO UPDATE: " .. (CFG.webhookAuto and "ON" or "OFF"), CFG.webhookAuto and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.webhookAuto = not CFG.webhookAuto
+        WH.nextAuto = 0
+    end)
+    UI.field(page, "webhookEvery", "Update tiap ... menit")
+    UI.buttonRow(page, {
+        { "UPDATE SEKARANG", UI.COL.green, function()
+            task.spawn(WH.send, false)
+        end },
+        { "PESAN BARU", UI.COL.orange, function()
+            task.spawn(WH.send, true)
+        end },
+    })
+    WH.info = UI.info(page, 30)
+    UI.buildApp = "hunt"
+
+    WH.nextAuto = 0
+    task.spawn(function()
+        while ST.alive do
+            if CFG.webhookAuto and os.clock() >= WH.nextAuto then
+                WH.nextAuto = os.clock() + math.max(CFG.webhookEvery, 0.5) * 60
+                task.spawn(WH.send, false)
+            end
+            if UI.currentTab == "WEBHOOK" then
+                WH.info.Text = WH.status
+            end
+            task.wait(1)
+        end
+    end)
+end
+setupWebhook()
 
 -- ==========================================================
 -- GRAPHIC: bikin game lebih ringan (hanya di layarmu, tidak memengaruhi gameplay)
