@@ -8298,7 +8298,7 @@ local function setupTree()
     -- (maks 3 dtk) sebelum boleh menekan lagi. "Stop Chopping" / tidak ada tombol -> diam.
     local function autoChopLoop()
         local chops, nextPress = 0, 0
-        while TREE.clicking and ST.alive and CFG.treeAutoChop do
+        while TREE.clicking and ST.alive do
             C.pauseGate()
             local state = TREE.chopState()
             if state == "chop" and os.clock() >= nextPress then
@@ -8321,32 +8321,7 @@ local function setupTree()
         end
         TREE.clicking = true
         lockOn()
-        task.spawn(function()
-            if CFG.treeAutoChop then
-                autoChopLoop()
-                return
-            end
-            local round = 0
-            while TREE.clicking and ST.alive do
-                round += 1
-                local count = math.max(1, math.floor(CFG.treeClickCount))
-                for i = 1, count do
-                    if not TREE.clicking then
-                        break
-                    end
-                    C.press(Enum.KeyCode.F)
-                    TREE.clickStatus = string.format("Putaran %d | F %d/%d", round, i, count)
-                    if i < count and not clickWait(CLICK_GAP) then
-                        break
-                    end
-                end
-                local untilTime = os.clock() + CFG.treeClickDelay
-                while TREE.clicking and ST.alive and os.clock() < untilTime do
-                    TREE.clickStatus = string.format("Putaran %d | F lagi %.1f dtk", round, untilTime - os.clock())
-                    task.wait(0.1)
-                end
-            end
-        end)
+        task.spawn(autoChopLoop)
     end
     function TREE.stopClick()
         if not TREE.clicking and not savedCamera then
@@ -8413,21 +8388,8 @@ local function setupTree()
 
     -- CLICKER
     local page = UI.page("CLICKER", 1)
-    UI.section(page, "SIMPLE CLICKER (tekan F)")
-    UI.note(page, "Tekan F [jumlah] kali, tunggu [delay] detik, ulang sampai STOP. START kiri bawah = start/stop clicker.", 30)
-    UI.toggle(page, function()
-        return CFG.treeAutoChop and "MODE: AUTO CHOP (F hanya saat tombol 'Chop')" or "MODE: SIMPLE (F tiap X detik)",
-            CFG.treeAutoChop and UI.COL.green or UI.COL.gray
-    end, function()
-        CFG.treeAutoChop = not CFG.treeAutoChop
-        if TREE.clicking then
-            TREE.stopClick()
-            TREE.startClick() -- ganti mode langsung berlaku
-        end
-    end)
-    UI.note(page, "Isian di bawah hanya untuk MODE SIMPLE.", 18)
-    UI.field(page, "treeClickCount", "Tekan F per putaran")
-    UI.field(page, "treeClickDelay", "Setiap ... detik")
+    UI.section(page, "AUTO CHOP")
+    UI.note(page, "Tekan F hanya saat tombol 'Chop' muncul, diam saat 'Stop Chopping'. START kiri bawah = start/stop.", 30)
     UI.toggle(page, function()
         return "KUNCI KAMERA & KARAKTER: " .. (CFG.treeLock and "ON" or "OFF"), CFG.treeLock and UI.COL.green or UI.COL.gray
     end, function()
@@ -9172,8 +9134,7 @@ task.spawn(function()
             UI.stateLabel.Text = info[1]
             UI.stateLabel.TextColor3 = info[2]
             if treeView then
-                UI.statsLabel.Text = string.format("Clicker | F %dx tiap %s dtk | kunci %s",
-                    math.floor(CFG.treeClickCount), tostring(CFG.treeClickDelay), CFG.treeLock and "ON" or "OFF")
+                UI.statsLabel.Text = string.format("Auto Chop | kunci %s", CFG.treeLock and "ON" or "OFF")
             elseif farmView then
                 UI.statsLabel.Text = string.format("Panen %d | Tanam %d | Plot %s | %s", FARM.harvests, FARM.plants,
                     FARM.plotName(), FARM.pathText())
