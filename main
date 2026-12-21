@@ -185,6 +185,7 @@ local CFG = {
     gfx3dOff = false,      -- matikan render 3D (layar kosong, game & script tetap jalan)
     gfxTerrain = false,    -- terrain polos: warna material abu-abu, air datar, rumput dekorasi mati
     gfxNoAnim = false,     -- hentikan animasi mob & pemain lain (karakter sendiri TIDAK)
+    hideOthersTreeFarm = true, -- sembunyikan pemain lain saat AUTO TREE (clicker) / AUTO FARM jalan
     gfxWeather = false,    -- matikan cuaca: objek bernama mirip cuaca (partikel, part, suara) + kabut
     gfxHidePets = false,   -- sembunyikan semua pet di workspace.Pets (ringan + tidak menghalangi jalan)
     gfxFps = 0,            -- batas FPS (0 = tidak dibatasi), butuh setfpscap dari executor
@@ -247,6 +248,15 @@ local CFG = {
     prodSlots = 4,           -- PRODUKSI: jumlah slot
     prodGap = 1,             -- PRODUKSI: jeda antar slot (detik)
     prodEvery = 20,          -- PRODUKSI: jeda antar putaran (menit) = lama 1x produksi
+    storageIds = "34",     -- STORAGE: daftar id storage akun ini, dipisah koma
+    storageSel = "34",     -- STORAGE: id storage yang dipakai
+    storageItem = "Harvest_Corn", -- STORAGE: itemId yang diambil
+    storageCategory = "Material", -- STORAGE: kategori
+    storageFrom = 1,       -- STORAGE: slot storage dari
+    storageTo = 20,        -- STORAGE: slot storage sampai
+    storageGap = 1,        -- STORAGE: jeda per slot (detik)
+    storageAuto = false,   -- STORAGE: auto take berkala
+    storageEvery = 10,     -- STORAGE: auto tiap ... menit
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
     prodCollectFirst = true, -- PRODUKSI: tiap putaran produksi, collect slot dulu sebelum mulai     -- LOCK KAMERA: farm tidak memutar kamera, jalan pakai Humanoid:MoveTo
@@ -333,7 +343,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, storageEvery = { min = 0.5 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -348,8 +358,9 @@ local SET = {
     },
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
-        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather",
+        "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -5613,6 +5624,213 @@ end
 setupFarm()
 
 -- ==========================================================
+-- AUTO FARM > STORAGE: ambil item dari storage ke inventory
+-- Remotes.Storage.RequestMove { sourceSlot, fromStorage = true, category, slotId, itemId }
+--   sourceSlot = slot di dalam storage (otomatis dari [dari] sampai [sampai], mis. 1-20)
+--   slotId     = id storage (beda tiap akun, simpan di daftar STORAGE ID lalu PILIH salah satu)
+-- Tidak menggerakkan karakter: jalan sendiri, boleh barengan hunt/farm/clicker.
+-- ==========================================================
+local function setupStorage()
+    local STO = { running = false, sent = 0, status = "Siap" }
+    FARM.storage = STO
+
+    -- Daftar storage id disimpan sebagai teks "34,35,36" (per akun, ikut profil)
+    local function idList()
+        local list = {}
+        for id in tostring(CFG.storageIds or ""):gmatch("[^,%s]+") do
+            table.insert(list, id)
+        end
+        return list
+    end
+    local function saveIds(list)
+        CFG.storageIds = table.concat(list, ",")
+        SET.save()
+    end
+
+    local function remote()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local storage = remotes and remotes:FindFirstChild("Storage")
+        return storage and storage:FindFirstChild("RequestMove")
+    end
+
+    -- Ambil slot [dari]-[sampai] dari storage yang dipilih
+    function STO.take()
+        if STO.running then
+            return
+        end
+        local storageId = tostring(CFG.storageSel or "")
+        local item = tostring(CFG.storageItem):match("^%s*(.-)%s*$")
+        local category = tostring(CFG.storageCategory):match("^%s*(.-)%s*$")
+        local from, to = math.floor(CFG.storageFrom), math.floor(CFG.storageTo)
+        if storageId == "" then
+            STO.status = "Belum ada storage yang dipilih (tambah id lalu PILIH)"
+            return
+        end
+        if item == "" or category == "" or from > to then
+            STO.status = "Input tidak valid (cek item / kategori / slot)"
+            return
+        end
+        STO.running = true
+        local sent = 0
+        for slot = from, to do
+            if not STO.running or not ST.alive then
+                break
+            end
+            local event = remote()
+            if not event then
+                STO.status = "Remote Storage.RequestMove tidak ditemukan"
+                break
+            end
+            C.pauseGate() -- PAUSE: tunggu sampai dilanjutkan
+            local ok, err = pcall(function()
+                event:FireServer({
+                    sourceSlot = slot,
+                    fromStorage = true,
+                    category = category,
+                    slotId = storageId,
+                    itemId = item,
+                })
+            end)
+            if not ok then
+                print("[Auto Hunt V2] STORAGE slot " .. slot .. " gagal: " .. tostring(err))
+            end
+            sent += 1
+            STO.sent += 1
+            STO.status = string.format("Ambil %s | storage %s | slot %d/%d", item, storageId, slot, to)
+            local untilTime = os.clock() + math.max(CFG.storageGap, 0.2)
+            while STO.running and ST.alive and os.clock() < untilTime do
+                task.wait(0.1)
+            end
+        end
+        if STO.running then
+            STO.status = string.format("Selesai: storage %s slot %d-%d (%d terkirim) | %s", storageId, from, to, sent,
+                os.date("%H:%M:%S"))
+        end
+        STO.running = false
+        print("[Auto Hunt V2] " .. STO.status)
+    end
+
+    -- ---------- MENU ----------
+    UI.buildApp = "farm"
+    local page = UI.page("STORAGE", 6)
+    UI.section(page, "STORAGE ID (beda tiap akun)")
+    UI.note(page, "Tambah id storage akun ini (mis. 34), lalu tekan PILIH pada storage yang mau diambil isinya.", 30)
+    local addBox = UI.textBox(page, "id storage, misal 34")
+    local listFrame
+    local function refreshIds()
+        UI.clearList(listFrame)
+        local list = idList()
+        if #list == 0 then
+            UI.listRow(listFrame, "Belum ada storage id", UI.COL.dim, {})
+            return
+        end
+        for index, id in ipairs(list) do
+            local selected = tostring(CFG.storageSel) == id
+            UI.listRow(listFrame, (selected and "> DIPAKAI: " or "Storage ") .. id,
+                selected and UI.COL.green or UI.COL.text,
+                {
+                    { selected and "DIPILIH" or "PILIH", selected and UI.COL.green or UI.COL.blue, function()
+                        CFG.storageSel = id
+                        SET.save()
+                        refreshIds()
+                    end, 64 },
+                    { "X", UI.COL.red, function()
+                        local now = idList()
+                        table.remove(now, index)
+                        if tostring(CFG.storageSel) == id then
+                            CFG.storageSel = now[1] or ""
+                        end
+                        saveIds(now)
+                        refreshIds()
+                    end, 30 },
+                }, index)
+        end
+    end
+    UI.button(page, "+ TAMBAH STORAGE ID", UI.COL.green, function()
+        local id = addBox.Text:match("^%s*(.-)%s*$")
+        if id == "" or id:find("[,%s]") then
+            setStatus("Isi id storage dulu (tanpa spasi / koma)")
+            return
+        end
+        local list = idList()
+        for _, existing in ipairs(list) do
+            if existing == id then
+                setStatus("Storage " .. id .. " sudah ada")
+                return
+            end
+        end
+        table.insert(list, id)
+        if tostring(CFG.storageSel or "") == "" then
+            CFG.storageSel = id -- yang pertama otomatis dipilih
+        end
+        saveIds(list)
+        addBox.Text = ""
+        refreshIds()
+    end)
+    listFrame = UI.list(page)
+
+    UI.section(page, "AMBIL DARI STORAGE")
+    local function textSetting(key, placeholder, label)
+        UI.note(page, label, 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            local value = box.Text:match("^%s*(.-)%s*$")
+            if value ~= "" then
+                CFG[key] = value
+                SET.save()
+            end
+            box.Text = tostring(CFG[key])
+        end)
+    end
+    textSetting("storageItem", "itemId, misal Harvest_Corn", "Item:")
+    textSetting("storageCategory", "kategori, misal Material", "Kategori:")
+    UI.field(page, "storageFrom", "Slot storage dari")
+    UI.field(page, "storageTo", "Slot storage sampai")
+    UI.field(page, "storageGap", "Jeda per slot (dtk)")
+    local takeButton = UI.button(page, "AMBIL SEKARANG", UI.COL.green, function()
+        if STO.running then
+            STO.running = false
+            STO.status = "Dihentikan"
+        else
+            task.spawn(STO.take)
+        end
+    end)
+    UI.toggle(page, function()
+        return "AUTO TAKE STORAGE: " .. (CFG.storageAuto and "ON" or "OFF"), CFG.storageAuto and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.storageAuto = not CFG.storageAuto
+        STO.nextAuto = 0 -- langsung jalan saat dinyalakan
+    end)
+    UI.field(page, "storageEvery", "AUTO: ulang tiap ... menit")
+    STO.info = UI.info(page, 40)
+    UI.buildApp = "hunt"
+    STO.refreshIds = refreshIds
+    refreshIds()
+
+    -- AUTO TAKE + status (status hanya diperbarui saat tab STORAGE terbuka)
+    STO.nextAuto = 0
+    task.spawn(function()
+        while ST.alive do
+            if CFG.storageAuto and not STO.running and not ST.paused and os.clock() >= STO.nextAuto then
+                STO.nextAuto = os.clock() + math.max(CFG.storageEvery, 0.5) * 60
+                task.spawn(STO.take)
+            end
+            if UI.currentTab == "STORAGE" then
+                local wait = CFG.storageAuto and math.max(0, STO.nextAuto - os.clock()) or nil
+                STO.info.Text = STO.status .. (wait and not STO.running
+                    and string.format("\nAuto berikutnya %d:%02d", math.floor(wait / 60), math.floor(wait % 60)) or "")
+                takeButton.Text = STO.running and "STOP AMBIL" or "AMBIL SEKARANG"
+                takeButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
+            end
+            task.wait(0.5)
+        end
+        STO.running = false
+    end)
+end
+setupStorage()
+
+-- ==========================================================
 -- GRAPHIC: bikin game lebih ringan (hanya di layarmu, tidak memengaruhi gameplay)
 -- ==========================================================
 -- EFEK     : ParticleEmitter / Trail / Beam / Smoke / Fire / Sparkles + efek Lighting & kamera
@@ -6230,6 +6448,12 @@ local function setupGraphic()
         GFX.applyAnim()
     end)
     UI.toggle(page, function()
+        return "SEMBUNYIKAN PEMAIN LAIN saat TREE/FARM: " .. (CFG.hideOthersTreeFarm and "ON" or "OFF"),
+            CFG.hideOthersTreeFarm and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.hideOthersTreeFarm = not CFG.hideOthersTreeFarm
+    end)
+    UI.toggle(page, function()
         return "MATIKAN CUACA (hujan, salju, kabut): " .. (CFG.gfxWeather and "ON" or "OFF"),
             CFG.gfxWeather and UI.COL.green or UI.COL.gray
     end, function()
@@ -6731,6 +6955,8 @@ function UI.onTabShown(name)
         UI.refreshProfiles()
     elseif name == "PANEN" or name == "PATH" then
         FARM.refresh()
+    elseif name == "STORAGE" and FARM.storage and FARM.storage.refreshIds then
+        FARM.storage.refreshIds() -- daftar id bisa berubah setelah LOAD profil
     elseif name == "ENCHANT" and TREE.refresh then
         TREE.refresh() -- sekali saat tab dibuka (tidak ada auto refresh)
     end
@@ -6835,6 +7061,9 @@ end
 
 function HUNT.exit()
     ST.paused = false
+    if C.hideRestore then
+        pcall(C.hideRestore) -- tampilkan lagi pemain lain
+    end
     if TREE.stopClick then
         pcall(TREE.stopClick) -- lepas kunci kamera & karakter
     end
@@ -6897,6 +7126,115 @@ UI.connect(UIS.InputBegan, function(input, gameProcessed)
     end
 end)
 
+-- ==========================================================
+-- SEMBUNYIKAN PEMAIN LAIN otomatis saat AUTO TREE (clicker) / AUTO FARM jalan.
+-- Cara: dibuat TAK TERLIHAT (bukan dihapus) + animasinya dihentikan, hanya di layarmu.
+-- Karakter tetap di dunia -> posisi tetap terbaca (REFRESH PEOPLE / TERISI, deteksi PEMAIN).
+-- Dikembalikan saat PAUSE, STOP, atau ganti ke AUTO HUNT.
+-- ==========================================================
+local HIDE = { on = false, chars = {}, conns = {} }
+do
+    local function hideObject(object, saved)
+        if object:IsA("BasePart") or object:IsA("Decal") or object:IsA("Texture") then
+            object.LocalTransparencyModifier = 1
+        elseif object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail")
+            or object:IsA("BillboardGui") or object:IsA("SurfaceGui") then
+            if saved[object] == nil then
+                saved[object] = object.Enabled
+            end
+            object.Enabled = false
+        elseif object:IsA("Animator") then
+            for _, track in ipairs(object:GetPlayingAnimationTracks()) do
+                track:Stop(0)
+            end
+        end
+    end
+    local function hideChar(character)
+        if HIDE.chars[character] then
+            return
+        end
+        local saved = {}
+        HIDE.chars[character] = saved
+        for _, object in ipairs(character:GetDescendants()) do
+            pcall(hideObject, object, saved)
+        end
+        -- Aksesoris yang dimuat belakangan & animasi baru ikut disembunyikan
+        table.insert(HIDE.conns, character.DescendantAdded:Connect(function(object)
+            if HIDE.on then
+                pcall(hideObject, object, saved)
+                if object:IsA("Animator") then
+                    table.insert(HIDE.conns, object.AnimationPlayed:Connect(function(track)
+                        if HIDE.on then
+                            track:Stop(0)
+                        end
+                    end))
+                end
+            end
+        end))
+        local animator = character:FindFirstChildWhichIsA("Animator", true)
+        if animator then
+            table.insert(HIDE.conns, animator.AnimationPlayed:Connect(function(track)
+                if HIDE.on then
+                    track:Stop(0)
+                end
+            end))
+        end
+    end
+    local function showChar(character, saved)
+        for _, object in ipairs(character:GetDescendants()) do
+            pcall(function()
+                if object:IsA("BasePart") or object:IsA("Decal") or object:IsA("Texture") then
+                    object.LocalTransparencyModifier = 0
+                elseif saved[object] ~= nil then
+                    object.Enabled = saved[object]
+                end
+            end)
+        end
+    end
+    -- Sembunyikan karakter pemain lain yang belum diproses (dipanggil berkala: pemain baru / respawn)
+    function HIDE.sweep()
+        if not HIDE.on then
+            return
+        end
+        for _, other in ipairs(Players:GetPlayers()) do
+            local character = other ~= player and other.Character
+            if character and not HIDE.chars[character] then
+                pcall(hideChar, character)
+            end
+        end
+    end
+    function HIDE.set(on)
+        if on == HIDE.on then
+            return
+        end
+        HIDE.on = on
+        if on then
+            HIDE.sweep()
+            print("[Auto Hunt V2] pemain lain disembunyikan (tree/farm)")
+        else
+            for _, connection in ipairs(HIDE.conns) do
+                connection:Disconnect()
+            end
+            HIDE.conns = {}
+            for character, saved in pairs(HIDE.chars) do
+                if character.Parent then
+                    showChar(character, saved)
+                end
+            end
+            HIDE.chars = {}
+            print("[Auto Hunt V2] pemain lain ditampilkan lagi")
+        end
+    end
+    -- Harus disembunyikan sekarang? (toggle ON + clicker / farm jalan + tidak PAUSE)
+    C.hideRestore = function()
+        HIDE.set(false)
+    end
+    function HIDE.wanted()
+        return CFG.hideOthersTreeFarm and not ST.paused and ST.alive
+            and (TREE.clicking == true or (ST.active and ST.app == "farm"))
+    end
+end
+
 -- Tampilan status (window penuh + window kecil) diperbarui 4x per detik
 task.spawn(function()
     local nextPlayerRefresh = 0
@@ -6954,6 +7292,12 @@ task.spawn(function()
             UI.miniStop.BackgroundColor3 = anyRunning and UI.COL.red or UI.COL.green
             if ST.paused and not (ST.active or TREE.clicking or TREE.dropping) then
                 ST.paused = false -- semua sudah berhenti: jeda otomatis selesai
+            end
+            -- Pemain lain: sembunyikan saat tree/farm jalan, kembalikan saat PAUSE/STOP
+            HIDE.set(HIDE.wanted())
+            if HIDE.on and os.clock() >= (HIDE.nextSweep or 0) then
+                HIDE.nextSweep = os.clock() + 2
+                HIDE.sweep()
             end
             UI.miniPause.Text = ST.paused and "LANJUT" or "PAUSE"
             UI.miniPause.BackgroundColor3 = ST.paused and UI.COL.green or UI.COL.orange
