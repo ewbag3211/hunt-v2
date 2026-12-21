@@ -6342,19 +6342,26 @@ local function setupStorage()
             return
         end
         STO.recording = true
-        STO.recLines = { "[Auto Hunt V2] REKAM STORAGE (mulai " .. os.date("%H:%M:%S") .. ")" }
+        STO.recLines = { "[Auto Hunt V2] REKAM INVENTORY (mulai " .. os.date("%H:%M:%S") .. ")" }
         STO.recConns = {}
         STO.recCount = 0
-        for _, folderName in ipairs({ "Storage", "Inventory" }) do
-            local folder = remotes:FindFirstChild(folderName)
-            for _, remote in ipairs(folder and folder:GetDescendants() or {}) do
+        -- Semua folder remote KECUALI Storage (sudah diketahui) & Combat (terlalu ramai).
+        -- Tiap remote dicetak lengkap maks 3x, selebihnya cuma dihitung (supaya tidak banjir).
+        local perRemote = {}
+        STO.recSeen = perRemote
+        for _, folder in ipairs(remotes:GetChildren()) do
+            local folderName = folder.Name
+            local remoteList = folder:IsA("RemoteEvent") and { folder } or folder:GetDescendants()
+            for _, remote in ipairs(folderName ~= "Storage" and folderName ~= "Combat" and remoteList or {}) do
                 if remote:IsA("RemoteEvent") then
                     table.insert(STO.recConns, remote.OnClientEvent:Connect(function(...)
-                        if #STO.recLines > 400 then
+                        local key = folderName .. "." .. remote.Name
+                        perRemote[key] = (perRemote[key] or 0) + 1
+                        STO.recCount += 1
+                        if #STO.recLines > 600 or perRemote[key] > 3 then
                             return
                         end
-                        STO.recCount += 1
-                        table.insert(STO.recLines, string.format("<< %s.%s (%s) %d data:", folderName, remote.Name,
+                        table.insert(STO.recLines, string.format("<< %s (%s) %d data:", key,
                             os.date("%H:%M:%S"), select("#", ...)))
                         for index, value in ipairs({ ... }) do
                             table.insert(STO.recLines, "  [" .. index .. "]")
@@ -6364,7 +6371,7 @@ local function setupStorage()
                 end
             end
         end
-        STO.status = string.format("REKAM jalan (%d remote didengar). Buka chest manual, lalu STOP & SALIN",
+        STO.status = string.format("REKAM jalan (%d remote). Ambil / buang / pindah / sort barang di tas, lalu STOP",
             #STO.recConns)
     end
     -- Teks yang terlihat di jendela bernama storage / chest / trunk / inventory / bag di PlayerGui
@@ -6420,8 +6427,14 @@ local function setupStorage()
         end
         STO.recConns = {}
         if STO.recCount == 0 then
-            table.insert(STO.recLines, "(tidak ada data masuk lewat Remotes.Storage / Remotes.Inventory)")
+            table.insert(STO.recLines, "(tidak ada data masuk)")
         end
+        local counts = {}
+        for key, count in pairs(STO.recSeen or {}) do
+            table.insert(counts, key .. " x" .. count)
+        end
+        table.sort(counts)
+        table.insert(STO.recLines, "-- JUMLAH PER REMOTE: " .. table.concat(counts, ", "))
         table.insert(STO.recLines, "-- JENDELA DI LAYAR SAAT STOP:")
         guiSnapshot(STO.recLines)
         local text = table.concat(STO.recLines, "\n")
@@ -6429,13 +6442,17 @@ local function setupStorage()
         pcall(function()
             setclipboard(text)
         end)
-        STO.status = string.format("REKAM selesai: %d data masuk. Hasil di F9 & disalin", STO.recCount)
+        STO.status = string.format("REKAM INVENTORY selesai: %d data masuk. Hasil di F9 & disalin", STO.recCount)
     end
     -- ---------- ISI STORAGE (dari Remotes.Storage.Sync) ----------
     -- Tiap chest dibuka (manual atau lewat script), server mengirim Sync:
     --   { Name = "Corn 7", SlotId = 34, Storage = { Material = { [slot] = { ItemId, Quantity } }, ... } }
     -- Disimpan di STO.contents[id] = { name, used, items = { [ItemId] = jumlah }, at }
     STO.contents = {}
+    STO.capOf = {} -- [id] = kapasitas asli (dari jendela storage), cadangan: CFG.storageCap
+    function STO.cap(id)
+        return STO.capOf[id] or math.floor(CFG.storageCap)
+    end
     function STO.onSync(data)
         if type(data) ~= "table" or data.SlotId == nil then
             return
@@ -6458,6 +6475,24 @@ local function setupStorage()
             return (tonumber(a.slot) or 0) < (tonumber(b.slot) or 0)
         end)
         STO.contents[id] = { name = data.Name, used = used, items = items, slots = slots, at = os.clock() }
+        -- Kapasitas asli chest ini: baca "Capacity: 27/40" di jendela storage (tiap chest bisa beda)
+        task.delay(0.6, function()
+            pcall(function()
+                local playerGui = player:FindFirstChildOfClass("PlayerGui")
+                local panel = playerGui and playerGui:FindFirstChild("StoragePanel", true)
+                local title = panel and panel:FindFirstChild("Title", true)
+                local label = panel and panel:FindFirstChild("CapacityLabel", true)
+                if label and (not title or title.Text == tostring(data.Name)) then
+                    local max = tonumber(label.Text:match("/%s*(%d+)"))
+                    if max then
+                        STO.capOf[id] = max
+                        if STO.refreshIds then
+                            STO.refreshIds()
+                        end
+                    end
+                end
+            end)
+        end)
         if type(data.Name) == "string" and data.Name ~= "" then
             STO.nameOf[id] = data.Name
         end
@@ -6469,10 +6504,9 @@ local function setupStorage()
     function STO.usageText(id)
         local content = STO.contents[id]
         if not content then
-            return "?/" .. math.floor(CFG.storageCap)
+            return "?/" .. STO.cap(id)
         end
-        return string.format("%d/%d%s", content.used, math.floor(CFG.storageCap),
-            content.used >= CFG.storageCap and " PENUH" or "")
+        return string.format("%d/%d%s", content.used, STO.cap(id), content.used >= STO.cap(id) and " PENUH" or "")
     end
     -- Buka satu chest lewat RequestOpen lalu tunggu Sync-nya (maks 3 dtk). true = data masuk
     function STO.openAndWait(id)
@@ -6554,7 +6588,7 @@ local function setupStorage()
                 STO.openAndWait(id)
             end
             local content = STO.contents[id]
-            local free = content and (math.floor(CFG.storageCap) - content.used) or 0
+            local free = content and (STO.cap(id) - content.used) or 0
             while free > 0 and slot <= to and STO.running and ST.alive do
                 C.pauseGate()
                 pcall(function()
@@ -6641,7 +6675,7 @@ local function setupStorage()
         STO.dumpChest()
     end)
     local recordRow = UI.buttonRow(page, {
-        { "MULAI REKAM (lalu buka chest manual)", UI.COL.orange, function()
+        { "REKAM INVENTORY (lalu utak-atik tas)", UI.COL.orange, function()
             if STO.recording then
                 STO.stopRecord()
             else
@@ -6697,7 +6731,7 @@ local function setupStorage()
             local selected = sel == id
             local label = STO.nameOf[id] or STO.typeOf[id]
             local content = STO.contents[id]
-            local full = content and content.used >= CFG.storageCap
+            local full = content and content.used >= STO.cap(id)
             UI.listRow(idsFrame, string.format("%s%s | %s", selected and "> " or "",
                 label and string.format("%s  (id %s)", label, id) or ("id " .. id), STO.usageText(id)),
                 selected and UI.COL.green or (full and Color3.fromRGB(255, 130, 130) or UI.COL.text),
@@ -6841,7 +6875,7 @@ local function setupStorage()
                 takeButton.Text = STO.running and "STOP" or "AMBIL SEKARANG"
                 takeButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.green
                 STO.recordButton.Text = STO.recording and string.format("STOP & SALIN (%d data masuk)", STO.recCount or 0)
-                    or "MULAI REKAM (lalu buka chest manual)"
+                    or "REKAM INVENTORY (lalu utak-atik tas)"
                 STO.recordButton.BackgroundColor3 = STO.recording and UI.COL.red or UI.COL.orange
                 depositButton.Text = STO.running and "STOP" or "SIMPAN SEKARANG"
                 depositButton.BackgroundColor3 = STO.running and UI.COL.red or UI.COL.blue
