@@ -174,7 +174,10 @@ local CFG = {
     mineCircleRadius = 20,   -- AUTO MINING: radius melingkar (stud)
     mineDropRadius = 30,     -- AUTO MINING: drop diambil dalam radius ini dari titik ore
     mineRestMin = 10,        -- AUTO MINING: recharge energi minimal (dtk)
-    mineRestMax = 12,        -- AUTO MINING: recharge energi maksimal (dtk)
+    mineRestMax = 12,
+    minePickOnly = true,     -- AUTO MINING: hanya ambil drop yang ada di daftar PICK
+    minePickList = "Mat_GoldVeinedQuartz_GoldMesh,Mat_HematiteMesh,Mat_AuroriteMesh,Mat_GalenaMesh",
+    minePriority = "GoldVeinedQuartz", -- AUTO MINING: drop prioritas (sebagian nama), diambil paling dulu        -- AUTO MINING: recharge energi maksimal (dtk)
     treeAutoChop = true,
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
@@ -381,7 +384,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePriority", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8776,7 +8779,39 @@ local function setupMining()
         end
     end
 
-    -- Datangi drop baru (muncul setelah mulai menambang, dekat titik ore) lalu tekan E
+    -- Daftar PICK (nama part persis) & PRIORITAS (sebagian nama, huruf bebas), dipisah koma
+    local function splitList(text)
+        local list = {}
+        for entry in tostring(text or ""):gmatch("[^,]+") do
+            entry = entry:match("^%s*(.-)%s*$")
+            if entry ~= "" then
+                table.insert(list, entry)
+            end
+        end
+        return list
+    end
+    local function allowed(item, part)
+        if not CFG.minePickOnly then
+            return true
+        end
+        for _, name in ipairs(splitList(CFG.minePickList)) do
+            if part.Name == name or item.Name == name then
+                return true
+            end
+        end
+        return false
+    end
+    local function isPriority(item, part)
+        local names = (item.Name .. " " .. part.Name):lower()
+        for _, keyword in ipairs(splitList(CFG.minePriority)) do
+            if names:find(keyword:lower(), 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+    -- Datangi drop baru (muncul setelah mulai menambang, dekat titik ore) lalu tekan E.
+    -- Urutan: drop PRIORITAS dulu, lalu yang terdekat. Drop di luar daftar PICK diabaikan.
     local function collectDrops(center, before)
         local tries = {}
         while MINE.running and ST.alive do
@@ -8785,8 +8820,11 @@ local function setupMining()
             for _, item in ipairs(worldItems()) do
                 if not before[item] and (tries[item] or 0) < 3 then
                     local part = dropPart(item)
-                    if part and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
+                    if part and allowed(item, part) and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
                         local distance = root and (part.Position - root.Position).Magnitude or 0
+                        if isPriority(item, part) then
+                            distance -= 100000 -- prioritas selalu didahulukan
+                        end
                         if distance < best then
                             target, targetPart, best = item, part, distance
                         end
@@ -8896,6 +8934,25 @@ local function setupMining()
     end)
     UI.field(page, "mineCircleRadius", "Radius melingkar (stud)")
     UI.field(page, "mineDropRadius", "Ambil drop dalam radius (stud) dari ore")
+    UI.section(page, "PRIORITY PICK")
+    UI.toggle(page, function()
+        return CFG.minePickOnly and "AMBIL: HANYA yang ada di daftar PICK" or "AMBIL: SEMUA drop baru",
+            CFG.minePickOnly and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.minePickOnly = not CFG.minePickOnly
+    end)
+    local function listSetting(key, placeholder, label, height)
+        UI.note(page, label, height or 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            CFG[key] = box.Text:match("^%s*(.-)%s*$")
+            SET.save()
+            box.Text = tostring(CFG[key])
+        end)
+    end
+    listSetting("minePickList", "nama part drop, pisah koma", "Daftar PICK (nama part persis, pisah koma):")
+    listSetting("minePriority", "sebagian nama, pisah koma", "PRIORITAS (diambil paling dulu, sebagian nama):")
     UI.field(page, "mineRestMin", "Recharge minimal (dtk)")
     UI.field(page, "mineRestMax", "Recharge maksimal (dtk)")
     UI.button(page, "START / STOP MINING", UI.COL.blue, function()
