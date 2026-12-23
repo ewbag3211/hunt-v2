@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.5"
+local SCRIPT_VERSION = "2.1.6"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -9358,16 +9358,17 @@ local function setupMining()
                                 or (qTaps > 0 and MINE.status or string.format("Menunggu tombol Mine di %s", target.name))
                             task.wait(math.max(CFG.treeChopCheck, 0.2))
                         end
-                        if pressed and state == nil and MINE.state() == nil then
-                            break -- tombol hilang setelah menambang = ore selesai
-                        end
+                        -- Ore SELESAI hanya kalau objek ore benar-benar hilang (loop berhenti sendiri lewat
+                        -- target.ore.Parent). Tombol yang hilang sebentar / kembali jadi "Mine" di tengah
+                        -- penambangan chunk keras (Aurorite, Lumite, ...) BUKAN tanda selesai.
                     end
                     if target.ore.Parent and os.clock() >= deadline then
                         skippedOre[target.ore] = os.clock() + 30
                         MINE.status = target.name .. " tidak habis, dilewati 30 dtk"
                     end
                     markOre(nil)
-                    if MINE.running and pressed then
+                    -- Langkah setelah-ore HANYA kalau ore benar-benar hancur (bukan karena batas waktu habis)
+                    if MINE.running and pressed and not target.ore.Parent then
                         MINE.status = string.format("Tunggu drop muncul %.0f dtk", CFG.mineAfterWait)
                         waitFor(CFG.mineAfterWait) -- beri waktu drop muncul di WorldItems
                         collectDropsTp(target.position, before)
