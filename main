@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.6"
+local SCRIPT_VERSION = "2.1.7"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -188,6 +188,7 @@ local CFG = {
     mineDropWalk = 6,
     mineDropWait = 3,
     mineAfterWait = 2,
+    mineDoneDelay = 2.5,     -- AUTO MINING: tombol hilang sekian dtk berturut-turut setelah menambang = ore selesai
     mineNotify = true,       -- AUTO MINING: kirim pesan Discord (webhook menu WEBHOOK) saat drop di PICK LIST muncul       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
     mineDropKey = "F",
     mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
@@ -388,7 +389,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineDoneDelay = { min = 0.5, max = 15 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -9298,6 +9299,24 @@ local function setupMining()
         end
     end
 
+    -- Ore sudah hancur? objek dihapus ATAU semua part-nya tak terlihat (chunk tetap ada tapi disembunyikan)
+    local function oreGone(ore)
+        if not ore.Parent then
+            return true
+        end
+        local parts = ore:IsA("BasePart") and { ore } or ore:GetDescendants()
+        local any = false
+        for _, part in ipairs(parts) do
+            if part:IsA("BasePart") then
+                any = true
+                if part.Transparency < 1 then
+                    return false
+                end
+            end
+        end
+        return any
+    end
+
     local function scanLoop()
         while MINE.running and ST.alive do
             C.pauseGate()
@@ -9331,7 +9350,12 @@ local function setupMining()
                     -- Tombol "Mine" tidak muncul 2 dtk = pickaxe belum dipegang -> tekan Q (maks 3x per ore,
                     -- karena Q bisa juga MELEPAS pickaxe kalau ternyata sudah dipegang)
                     local noButtonSince, qTaps = os.clock(), 0
-                    while MINE.running and ST.alive and target.ore.Parent and os.clock() < deadline do
+                    local idleSince, oreDone = nil, false -- idleSince = sejak kapan tombol hilang setelah menambang
+                    while MINE.running and ST.alive and os.clock() < deadline do
+                        if oreGone(target.ore) then
+                            oreDone = true
+                            break
+                        end
                         C.pauseGate()
                         local state = MINE.state()
                         if state == "mine" then
@@ -9358,17 +9382,25 @@ local function setupMining()
                                 or (qTaps > 0 and MINE.status or string.format("Menunggu tombol Mine di %s", target.name))
                             task.wait(math.max(CFG.treeChopCheck, 0.2))
                         end
-                        -- Ore SELESAI hanya kalau objek ore benar-benar hilang (loop berhenti sendiri lewat
-                        -- target.ore.Parent). Tombol yang hilang sebentar / kembali jadi "Mine" di tengah
-                        -- penambangan chunk keras (Aurorite, Lumite, ...) BUKAN tanda selesai.
+                        -- Ore SELESAI: tombol hilang [mineDoneDelay] dtk BERTURUT-TURUT setelah menambang.
+                        -- Hilang sebentar / kembali jadi "Mine" di tengah chunk keras = belum selesai.
+                        if pressed and state == nil then
+                            idleSince = idleSince or os.clock()
+                            if os.clock() - idleSince >= CFG.mineDoneDelay then
+                                oreDone = true
+                                break
+                            end
+                        else
+                            idleSince = nil
+                        end
                     end
-                    if target.ore.Parent and os.clock() >= deadline then
+                    if not oreDone and os.clock() >= deadline then
                         skippedOre[target.ore] = os.clock() + 30
                         MINE.status = target.name .. " tidak habis, dilewati 30 dtk"
                     end
                     markOre(nil)
                     -- Langkah setelah-ore HANYA kalau ore benar-benar hancur (bukan karena batas waktu habis)
-                    if MINE.running and pressed and not target.ore.Parent then
+                    if MINE.running and pressed and oreDone then
                         MINE.status = string.format("Tunggu drop muncul %.0f dtk", CFG.mineAfterWait)
                         waitFor(CFG.mineAfterWait) -- beri waktu drop muncul di WorldItems
                         collectDropsTp(target.position, before)
@@ -9487,6 +9519,7 @@ local function setupMining()
         end
     end)
     UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
+    UI.field(page, "mineDoneDelay", "Ore selesai: tombol hilang berturut-turut (dtk)")
     UI.field(page, "mineAfterWait", "Setelah Stop Mining hilang, tunggu (dtk)")
     UI.toggle(page, function()
         return "DISCORD: kabari drop PICK LIST + jumlah di tas: " .. (CFG.mineNotify and "ON" or "OFF"),
