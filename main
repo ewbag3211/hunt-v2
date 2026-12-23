@@ -170,6 +170,11 @@ local CFG = {
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
     treeTpPlayer = "madzzen2022", -- ENCHANT: tombol TP ke pemain ini (akun storage)
+    mineCircle = true,       -- AUTO MINING: jalan melingkar sebelum ambil drop
+    mineCircleRadius = 20,   -- AUTO MINING: radius melingkar (stud)
+    mineDropRadius = 30,     -- AUTO MINING: drop diambil dalam radius ini dari titik ore
+    mineRestMin = 10,        -- AUTO MINING: recharge energi minimal (dtk)
+    mineRestMax = 12,        -- AUTO MINING: recharge energi maksimal (dtk)
     treeAutoChop = true,
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
@@ -360,7 +365,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -376,7 +381,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -2454,6 +2459,7 @@ end
 local HUNT = {}
 local FARM = { harvests = 0, plants = 0 } -- diisi di bagian AUTO FARM (setelah UI)
 local TREE = {} -- diisi di bagian AUTO TREE (setelah UI)
+local MINE = {} -- diisi di bagian AUTO MINING (setelah UI)
 
 -- Skill 2: 2 > TAHAN E > kembali ke skill damage (HOUND 3 / WARRIOR 1). false = di-STOP
 function HUNT.buff(warrior, where)
@@ -3340,6 +3346,7 @@ local UI = {
         { key = "hunt", label = "AUTO HUNT" },
         { key = "farm", label = "AUTO FARM" },
         { key = "tree", label = "AUTO TREE" },
+        { key = "mining", label = "AUTO MINING" },
         { key = "graphic", label = "GRAPHIC" },
         { key = "webhook", label = "WEBHOOK" },
         { key = "save", label = "SAVE / RELOAD" },
@@ -7474,7 +7481,7 @@ local function setupWebhook()
         end
 
         local running = ST.active and (ST.app == "farm" and "AUTO FARM" or "AUTO HUNT")
-            or (TREE.clicking and "AUTO TREE" or "idle")
+            or (TREE.clicking and "AUTO TREE" or (MINE.running and "AUTO MINING" or "idle"))
         return {
             content = "",
             embeds = { {
@@ -8692,6 +8699,224 @@ end
 setupTree()
 
 -- ==========================================================
+-- AUTO MINING (alur teks seperti AUTO TREE):
+--   tombol persis "Mine" -> tekan F (posisi dicatat = titik ore) | "Stop Mining" -> tunggu
+--   selesai -> (opsional) jalan melingkar radius X stud -> datangi drop baru di WorldItems, tekan E
+--   -> recharge energi acak [min..max] dtk -> kembali ke titik ore -> ulang
+-- ==========================================================
+local function setupMining()
+    MINE.running = false
+    MINE.status = "Siap"
+    MINE.mined, MINE.collected = 0, 0
+
+    -- Tombol interaksi di layar (sama dengan AUTO TREE): "mine" / "mining" / nil
+    local function guiVisible(object)
+        local node = object
+        while node and not node:IsA("LayerCollector") do
+            if node:IsA("GuiObject") and not node.Visible then
+                return false
+            end
+            node = node.Parent
+        end
+        return not node or node.Enabled
+    end
+    function MINE.state()
+        local playerGui = player:FindFirstChildOfClass("PlayerGui")
+        local choices = playerGui and playerGui:FindFirstChild("InteractionChoices", true)
+        local state = nil
+        for _, label in ipairs(choices and choices:GetDescendants() or {}) do
+            if label:IsA("TextLabel") and label.Name == "ChoiceLabel" and guiVisible(label) then
+                local text = label.Text:match("^%s*(.-)%s*$"):lower()
+                if text == "stop mining" then
+                    return "mining" -- sedang menambang: JANGAN tekan apa pun
+                elseif text == "mine" then
+                    state = "mine"
+                end
+            end
+        end
+        return state
+    end
+
+    local function waitFor(seconds)
+        local untilTime = os.clock() + seconds
+        while MINE.running and ST.alive and os.clock() < untilTime do
+            C.pauseGate()
+            task.wait(0.2)
+        end
+        return MINE.running and ST.alive
+    end
+    local function dropPart(item)
+        if item:IsA("BasePart") then
+            return item
+        end
+        return item:IsA("Model") and (item.PrimaryPart or item:FindFirstChildWhichIsA("BasePart", true)) or nil
+    end
+    local function worldItems()
+        local folder = workspace:FindFirstChild("WorldItems")
+        return folder and folder:GetChildren() or {}
+    end
+
+    -- Jalan melingkar mengelilingi titik ore (8 titik, mulai dari sisi terdekat)
+    local function walkCircle(center)
+        local _, root = C.get()
+        if not root then
+            return
+        end
+        local radius = math.max(CFG.mineCircleRadius, 3)
+        local offset = root.Position - center
+        local startAngle = math.atan2(offset.Z, offset.X)
+        for step = 1, 8 do
+            if not MINE.running or not ST.alive then
+                return
+            end
+            local angle = startAngle + step * (math.pi * 2 / 8)
+            local point = center + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+            MINE.status = string.format("Jalan melingkar %d/8", step)
+            WALK.goTo(point, 3, 8)
+        end
+    end
+
+    -- Datangi drop baru (muncul setelah mulai menambang, dekat titik ore) lalu tekan E
+    local function collectDrops(center, before)
+        local tries = {}
+        while MINE.running and ST.alive do
+            local _, root = C.get()
+            local target, targetPart, best = nil, nil, math.huge
+            for _, item in ipairs(worldItems()) do
+                if not before[item] and (tries[item] or 0) < 3 then
+                    local part = dropPart(item)
+                    if part and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
+                        local distance = root and (part.Position - root.Position).Magnitude or 0
+                        if distance < best then
+                            target, targetPart, best = item, part, distance
+                        end
+                    end
+                end
+            end
+            if not target then
+                return
+            end
+            tries[target] = (tries[target] or 0) + 1
+            MINE.status = string.format("Ambil drop %s (coba %d)", target.Name, tries[target])
+            WALK.goTo(targetPart.Position, 2.5, 12)
+            C.press(Enum.KeyCode.E)
+            -- Tunggu drop hilang (terambil) maks 2 dtk
+            local untilTime = os.clock() + 2
+            while target.Parent and os.clock() < untilTime and MINE.running do
+                task.wait(0.1)
+            end
+            if not target.Parent then
+                MINE.collected += 1
+            end
+        end
+    end
+
+    local function loop()
+        local spot = nil -- titik ore (posisi berdiri saat menekan Mine)
+        while MINE.running and ST.alive do
+            C.pauseGate()
+            local state = MINE.state()
+            if state == "mine" then
+                local _, root = C.get()
+                spot = root and root.Position or spot
+                local before = {}
+                for _, item in ipairs(worldItems()) do
+                    before[item] = true -- drop lama tidak dihitung
+                end
+                C.press(Enum.KeyCode.F)
+                MINE.mined += 1
+                MINE.status = string.format("Mine ditekan (%dx)", MINE.mined)
+                -- Tunggu sampai mulai ("Stop Mining") maks 3 dtk, lalu sampai selesai
+                local started = os.clock()
+                while MINE.running and MINE.state() ~= "mining" and os.clock() - started < 3 do
+                    task.wait(0.2)
+                end
+                while MINE.running and ST.alive and MINE.state() == "mining" do
+                    C.pauseGate()
+                    MINE.status = string.format("Sedang menambang... (%dx mine, %d drop)", MINE.mined, MINE.collected)
+                    task.wait(math.max(CFG.treeChopCheck, 0.2))
+                end
+                if not MINE.running then
+                    break
+                end
+                task.wait(0.8) -- beri waktu drop muncul di WorldItems
+                if CFG.mineCircle and spot then
+                    walkCircle(spot)
+                end
+                if spot then
+                    collectDrops(spot, before)
+                end
+                local rest = CFG.mineRestMin + math.random() * math.max(CFG.mineRestMax - CFG.mineRestMin, 0)
+                local untilTime = os.clock() + rest
+                while MINE.running and ST.alive and os.clock() < untilTime do
+                    C.pauseGate()
+                    MINE.status = string.format("Recharge energi %.0f dtk (%d drop diambil)", untilTime - os.clock(),
+                        MINE.collected)
+                    task.wait(0.3)
+                end
+                if spot and MINE.running then
+                    MINE.status = "Kembali ke titik ore"
+                    WALK.goTo(spot, 2, 20)
+                end
+            elseif state == "mining" then
+                MINE.status = "Sedang menambang..."
+                task.wait(math.max(CFG.treeChopCheck, 0.2))
+            else
+                MINE.status = string.format("Menunggu tombol Mine (%dx mine, %d drop)", MINE.mined, MINE.collected)
+                task.wait(math.max(CFG.treeChopCheck, 0.2))
+            end
+        end
+        C.holdW(false)
+    end
+
+    function MINE.start()
+        if MINE.running then
+            return
+        end
+        MINE.running = true
+        task.spawn(loop)
+    end
+    function MINE.stop()
+        MINE.running = false
+        C.holdW(false)
+        MINE.status = "Berhenti"
+    end
+
+    -- ---------- MENU ----------
+    UI.buildApp = "mining"
+    local page = UI.page("MINING", 1)
+    UI.section(page, "AUTO MINING")
+    UI.note(page, "Berdiri di dekat ore, tekan START. 'Mine' -> F, 'Stop Mining' -> tunggu, lalu ambil drop (E), "
+        .. "recharge, kembali ke titik ore.", 44)
+    UI.toggle(page, function()
+        return "GERAK MELINGKAR sebelum ambil drop: " .. (CFG.mineCircle and "ON" or "OFF"),
+            CFG.mineCircle and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.mineCircle = not CFG.mineCircle
+    end)
+    UI.field(page, "mineCircleRadius", "Radius melingkar (stud)")
+    UI.field(page, "mineDropRadius", "Ambil drop dalam radius (stud) dari ore")
+    UI.field(page, "mineRestMin", "Recharge minimal (dtk)")
+    UI.field(page, "mineRestMax", "Recharge maksimal (dtk)")
+    UI.button(page, "START / STOP MINING", UI.COL.blue, function()
+        HUNT.toggleApp("mining")
+    end)
+    MINE.info = UI.info(page, 28)
+    UI.buildApp = "hunt"
+
+    task.spawn(function()
+        while ST.alive do
+            if UI.currentTab == "MINING" and MINE.info then
+                MINE.info.Text = (MINE.running and "JALAN | " or "") .. MINE.status
+            end
+            task.wait(0.5)
+        end
+        MINE.running = false
+    end)
+end
+setupMining()
+
+-- ==========================================================
 -- START / STOP / MINIMIZE
 -- ==========================================================
 function UI.onFieldChanged(key, old, value)
@@ -8827,7 +9052,7 @@ end
 -- START fitur lain saat satu jalan = yang jalan dihentikan dulu.
 -- PAUSE / LANJUT (window kecil)
 function HUNT.setPaused(on)
-    if on and not (ST.active or TREE.clicking or TREE.dropping) then
+    if on and not (ST.active or TREE.clicking or TREE.dropping or MINE.running) then
         setStatus("Tidak ada yang jalan, tidak perlu pause")
         return
     end
@@ -8850,6 +9075,27 @@ function HUNT.toggleApp(app)
     ST.lastToggle = os.clock()
     if ST.paused then
         HUNT.setPaused(false) -- START / STOP apa pun = jeda selesai
+    end
+    -- AUTO MINING: cuma boleh jalan sendiri
+    if app == "mining" then
+        if MINE.running then
+            MINE.stop()
+            setStatus("Mining berhenti")
+            return
+        end
+        if ST.active then
+            HUNT.stop("Ganti fitur")
+        end
+        if TREE.clicking then
+            TREE.stopClick()
+        end
+        MINE.start()
+        setStatus("Mulai mining")
+        UI.minimize(true)
+        return
+    end
+    if MINE.running then
+        MINE.stop()
     end
     -- AUTO TREE (clicker): juga cuma boleh jalan sendiri
     if app == "tree" then
@@ -8888,6 +9134,9 @@ end
 
 function HUNT.exit()
     ST.paused = false
+    if MINE.stop then
+        pcall(MINE.stop)
+    end
     if C.hideRestore then
         pcall(C.hideRestore) -- tampilkan lagi pemain lain
     end
@@ -8959,7 +9208,7 @@ end
 -- Menu yang dibuka -> fitur START (GRAPHIC tidak punya fitur sendiri: START = AUTO HUNT)
 function UI.startAppKey()
     local app = UI.currentApp
-    if app == "farm" or app == "tree" then
+    if app == "farm" or app == "tree" or app == "mining" then
         return app
     end
     return "hunt"
@@ -8969,7 +9218,9 @@ UI.connect(UI.startButton.Activated, function()
 end)
 -- STOP di window kecil = hentikan apa pun yang jalan (kalau tidak ada: START fitur menu yang dibuka)
 UI.connect(UI.miniStop.Activated, function()
-    if TREE.clicking then
+    if MINE.running then
+        HUNT.toggleApp("mining")
+    elseif TREE.clicking then
         HUNT.toggleApp("tree")
     elseif ST.active then
         HUNT.toggleApp(ST.app)
@@ -9106,7 +9357,7 @@ do
     end
     function HIDE.wanted()
         return CFG.hideOthersTreeFarm and not ST.paused and ST.alive
-            and (TREE.clicking == true or (ST.active and ST.app == "farm"))
+            and (TREE.clicking == true or MINE.running == true or (ST.active and ST.app == "farm"))
     end
 end
 
@@ -9125,11 +9376,18 @@ task.spawn(function()
             if treeView then
                 info = TREE.clicking and { "CLICKER JALAN", UI.COL.green } or UI.STATE.idle
             end
+            local mineView = MINE.running or (not ST.active and not TREE.clicking and UI.currentApp == "mining")
+            if mineView then
+                treeView = false
+                info = MINE.running and { "MINING JALAN", UI.COL.green } or UI.STATE.idle
+            end
             local farmView = (ST.active and ST.app == "farm") or (not ST.active and UI.currentApp == "farm")
             UI.stateLabel.Text = info[1]
             UI.stateLabel.TextColor3 = info[2]
             if treeView then
                 UI.statsLabel.Text = string.format("Auto Chop | kunci %s", CFG.treeLock and "ON" or "OFF")
+            elseif mineView then
+                UI.statsLabel.Text = string.format("Mining | %d mine | %d drop", MINE.mined or 0, MINE.collected or 0)
             elseif farmView then
                 UI.statsLabel.Text = string.format("Panen %d | Tanam %d | Plot %s | %s", FARM.harvests, FARM.plants,
                     FARM.plotName(), FARM.pathText())
@@ -9142,6 +9400,8 @@ task.spawn(function()
             end
             if treeView then
                 detail = TREE.clickStatus or ""
+            elseif mineView then
+                detail = MINE.status or ""
             end
             UI.detailLabel.Text = detail
             local startKey = UI.startAppKey()
@@ -9149,10 +9409,14 @@ task.spawn(function()
             local appName = startKey == "farm" and "FARM" or "HUNT"
             if startKey == "tree" then
                 runningHere, appName = TREE.clicking == true, "CLICK"
+            elseif startKey == "mining" then
+                runningHere, appName = MINE.running == true, "MINE"
             end
             UI.startButton.Text = (runningHere and "STOP\n" or "START\n") .. appName
             UI.startButton.BackgroundColor3 = runningHere and UI.COL.red or UI.COL.green
-            if TREE.clicking then
+            if MINE.running then
+                UI.miniState.Text = "MINING JALAN  |  " .. (MINE.status or "")
+            elseif TREE.clicking then
                 UI.miniState.Text = "CLICKER JALAN  |  " .. (TREE.clickStatus or "")
             elseif ST.app == "farm" then
                 UI.miniState.Text = string.format("%s  |  Panen %d  |  %s", info[1], FARM.harvests, FARM.plotName())
@@ -9161,10 +9425,10 @@ task.spawn(function()
             end
             UI.miniState.TextColor3 = info[2]
             UI.miniDetail.Text = detail
-            local anyRunning = ST.active or TREE.clicking
+            local anyRunning = ST.active or TREE.clicking or MINE.running
             UI.miniStop.Text = anyRunning and "STOP" or "START"
             UI.miniStop.BackgroundColor3 = anyRunning and UI.COL.red or UI.COL.green
-            if ST.paused and not (ST.active or TREE.clicking or TREE.dropping) then
+            if ST.paused and not (ST.active or TREE.clicking or TREE.dropping or MINE.running) then
                 ST.paused = false -- semua sudah berhenti: jeda otomatis selesai
             end
             -- Pemain lain: sembunyikan saat tree/farm jalan, kembalikan saat PAUSE/STOP
