@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.8"
+local SCRIPT_VERSION = "2.1.9"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -9356,7 +9356,10 @@ local function setupMining()
                         before[item] = true
                     end
                     -- Tekan F saat tombol "Mine" muncul; tunggu "Stop Mining" sampai ore habis / batas waktu
-                    local deadline = os.clock() + CFG.mineOreTimeout
+                    -- Tanpa batas waktu menambang: selesai = chunk hilang. Pengaman macet saja:
+                    -- belum pernah mulai & tombol tidak muncul 15 dtk, atau sudah mulai tapi tidak ada
+                    -- tombol sama sekali 60 dtk (chunk tetap ada).
+                    local deadline = os.clock() + 15
                     local pressed = false
                     -- Tombol "Mine" tidak muncul 2 dtk = pickaxe belum dipegang -> tekan Q (maks 3x per ore,
                     -- karena Q bisa juga MELEPAS pickaxe kalau ternyata sudah dipegang)
@@ -9396,13 +9399,13 @@ local function setupMining()
                         -- Selama masih menambang ("Stop Mining"), batas waktu diperpanjang: chunk keras
                         -- (Aurorite, Lumite, ...) tidak ditinggal di tengah jalan. Batas waktu hanya untuk
                         -- kondisi macet (tombol tidak muncul / tidak ada progres).
-                        if state == "mining" then
-                            deadline = os.clock() + CFG.mineOreTimeout
+                        if state ~= nil then
+                            deadline = os.clock() + (pressed and 60 or 15) -- ada tombol = ada progres
                         end
                     end
                     if not oreDone and os.clock() >= deadline then
                         skippedOre[target.ore] = os.clock() + 30
-                        MINE.status = target.name .. " macet (tidak ada progres), dilewati 30 dtk"
+                        MINE.status = target.name .. " macet (tombol tidak muncul), dilewati 30 dtk"
                     end
                     markOre(nil)
                     -- Langkah setelah-ore HANYA kalau ore benar-benar hancur (bukan karena batas waktu habis)
@@ -9534,7 +9537,6 @@ local function setupMining()
     end)
     UI.field(page, "mineDropWait", "Ambil drop: TP ke drop lalu tunggu (dtk)")
     UI.field(page, "minePlayerRadius", "Lewati ore kalau ada pemain dalam (stud)")
-    UI.field(page, "mineOreTimeout", "Ore tidak habis dilewati setelah (dtk)")
     local function textSetting(key, placeholder, label)
         UI.note(page, label, 18)
         local box = UI.textBox(page, placeholder)
