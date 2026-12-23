@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.2"
+local SCRIPT_VERSION = "2.1.3"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -186,7 +186,8 @@ local CFG = {
     mineHeight = -5,         -- AUTO MINING: offset Y TP dari dasar ore (-5 = 5 stud di bawah)
     mineDropHeight = -5,     -- AUTO MINING: offset Y TP saat ambil drop
     mineDropWalk = 6,
-    mineDropWait = 3,        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
+    mineDropWait = 3,
+    mineAfterWait = 2,       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
     mineDropKey = "F",
     mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
     mineScanDropRadius = 80, -- PICK LIST > SCAN DROP: radius dari karakter (stud)       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
@@ -384,7 +385,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -9302,7 +9303,8 @@ local function setupMining()
                     end
                     markOre(nil)
                     if MINE.running and pressed then
-                        task.wait(0.8) -- beri waktu drop muncul
+                        MINE.status = string.format("Tunggu drop muncul %.0f dtk", CFG.mineAfterWait)
+                        waitFor(CFG.mineAfterWait) -- beri waktu drop muncul di WorldItems
                         collectDropsTp(target.position, before)
                         afterOre() -- hadap bawah + W -> jalan melingkar N putaran
                         rest()     -- recharge -> lalu TP ke ore berikutnya
@@ -9348,7 +9350,7 @@ local function setupMining()
                 if not MINE.running then
                     break
                 end
-                task.wait(0.8) -- beri waktu drop muncul di WorldItems
+                waitFor(CFG.mineAfterWait) -- beri waktu drop muncul di WorldItems
                 if CFG.mineCircle and spot then
                     walkCircle(spot)
                 end
@@ -9419,6 +9421,7 @@ local function setupMining()
         end
     end)
     UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
+    UI.field(page, "mineAfterWait", "Setelah Stop Mining hilang, tunggu (dtk)")
     UI.field(page, "mineDropWait", "Ambil drop: TP ke drop lalu tunggu (dtk)")
     UI.field(page, "minePlayerRadius", "Lewati ore kalau ada pemain dalam (stud)")
     UI.field(page, "mineOreTimeout", "Ore tidak habis dilewati setelah (dtk)")
