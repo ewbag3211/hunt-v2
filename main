@@ -177,7 +177,14 @@ local CFG = {
     mineRestMax = 12,
     minePickOnly = true,     -- AUTO MINING: hanya ambil drop yang ada di daftar PICK
     minePickList = "Mat_GoldVeinedQuartz_GoldMesh,Mat_HematiteMesh,Mat_AuroriteMesh,Mat_GalenaMesh",
-    minePickOff = "",        -- AUTO MINING: material di daftar PICK yang dimatikan (OFF), pisah koma        -- AUTO MINING: recharge energi maksimal (dtk)
+    minePickOff = "",
+    mineScanTp = true,       -- AUTO MINING: scan ore Spawn_Ore + TP ke bawah ore (seperti Auto Miner lama)
+    mineHeight = -5,         -- AUTO MINING: offset Y TP dari dasar ore (-5 = 5 stud di bawah)
+    mineDropHeight = -5,     -- AUTO MINING: offset Y TP saat ambil drop
+    mineSkipSP = "SP47, SP36, SP26", -- AUTO MINING: SP yang dilewati
+    mineLowTypes = "Stone",  -- AUTO MINING: jenis ore prioritas rendah (hanya kalau tidak ada yang lain)
+    minePlayerRadius = 200,  -- AUTO MINING: lewati ore kalau ada pemain lain sedekat ini (0 = matikan)
+    mineOreTimeout = 30,     -- AUTO MINING: ore yang tidak habis sekian dtk dilewati        -- AUTO MINING: material di daftar PICK yang dimatikan (OFF), pisah koma        -- AUTO MINING: recharge energi maksimal (dtk)
     treeAutoChop = true,
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
@@ -368,7 +375,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -384,7 +391,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8708,6 +8715,18 @@ setupTree()
 --   -> recharge energi acak [min..max] dtk -> kembali ke titik ore -> ulang
 -- ==========================================================
 local function setupMining()
+    -- Daftar SP skip dari Auto Miner lama (auto_miner_settings.json), dipakai kalau isian masih bawaan
+    pcall(function()
+        if CFG.mineSkipSP == "SP47, SP36, SP26" and isfile and isfile("auto_miner_settings.json") then
+            local data = game:GetService("HttpService"):JSONDecode(readfile("auto_miner_settings.json"))
+            for key, value in pairs(type(data) == "table" and data or {}) do
+                if type(value) == "string" and tostring(key):lower():find("ignore") and value:find("SP") then
+                    CFG.mineSkipSP = value
+                    print("[Auto Hunt V2] SP skip dari Auto Miner lama: " .. value)
+                end
+            end
+        end
+    end)
     MINE.running = false
     MINE.status = "Siap"
     MINE.mined, MINE.collected = 0, 0
@@ -8799,7 +8818,7 @@ local function setupMining()
         end
         return set
     end
-    local function rankOf(item, part)
+    function MINE.rankOf(item, part)
         local off = offSet()
         for index, name in ipairs(splitList(CFG.minePickList)) do
             if part.Name == name or item.Name == name then
@@ -8818,7 +8837,7 @@ local function setupMining()
             for _, item in ipairs(worldItems()) do
                 if not before[item] and (tries[item] or 0) < 3 then
                     local part = dropPart(item)
-                    local rank = part and rankOf(item, part)
+                    local rank = part and MINE.rankOf(item, part)
                     if rank and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
                         local distance = rank * 10000 + (root and (part.Position - root.Position).Magnitude or 0)
                         if distance < best then
@@ -8845,7 +8864,232 @@ local function setupMining()
         end
     end
 
+    -- ---------- MODE SCAN + TP ORE (seperti Auto Miner lama) ----------
+    local skippedOre = setmetatable({}, { __mode = "k" }) -- [ore] = os.clock() sampai kapan dilewati
+    local function oreCFrame(ore)
+        if ore:IsA("BasePart") then
+            return ore.CFrame, ore.Size
+        elseif ore:IsA("Model") then
+            return ore:GetBoundingBox()
+        end
+        return nil
+    end
+    -- Titik dasar ore (X/Z tengah, Y paling bawah), benar walau ore miring
+    local function oreBottom(ore)
+        local cframe, size = oreCFrame(ore)
+        if not cframe then
+            return nil
+        end
+        local half = (math.abs(cframe.RightVector.Y) * size.X + math.abs(cframe.UpVector.Y) * size.Y
+            + math.abs(cframe.LookVector.Y) * size.Z) / 2
+        return Vector3.new(cframe.Position.X, cframe.Position.Y - half, cframe.Position.Z)
+    end
+    function MINE.scanOres()
+        local maps = workspace:FindFirstChild("Maps")
+        local world = maps and maps:FindFirstChild("World")
+        local folder = world and world:FindFirstChild("Spawn_Ore")
+        local results = {}
+        for _, spawnPoint in ipairs(folder and folder:GetChildren() or {}) do
+            for _, oreType in ipairs(spawnPoint:GetChildren()) do
+                if oreType.Name:sub(1, 4) == "Ore_" then
+                    local ore = oreType:FindFirstChild("Ore")
+                    local bottom = ore and oreBottom(ore)
+                    if bottom then
+                        table.insert(results, { name = spawnPoint.Name, oreType = oreType.Name:sub(5), ore = ore,
+                            position = bottom })
+                    end
+                end
+            end
+        end
+        return results, folder ~= nil
+    end
+    local function nearbyPlayer(position)
+        if CFG.minePlayerRadius <= 0 then
+            return nil
+        end
+        for _, other in ipairs(Players:GetPlayers()) do
+            local character = other ~= player and other.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if root and (root.Position - position).Magnitude <= CFG.minePlayerRadius then
+                return other
+            end
+        end
+        return nil
+    end
+    local function nameSet(text)
+        local set = {}
+        for name in tostring(text or ""):gmatch("[^,%s]+") do
+            set[name:lower()] = true
+        end
+        return set
+    end
+    -- Ore terdekat: bukan SP skip, bukan yang sedang dilewati, tidak ada pemain lain; Stone terakhir
+    function MINE.pickOre(results, from)
+        local skip, low, now = nameSet(CFG.mineSkipSP), nameSet(CFG.mineLowTypes), os.clock()
+        local best, bestDistance, backup, backupDistance = nil, math.huge, nil, math.huge
+        for _, entry in ipairs(results) do
+            local until_ = skippedOre[entry.ore]
+            if not skip[entry.name:lower()] and (not until_ or now >= until_) and not nearbyPlayer(entry.position) then
+                local distance = (entry.position - from).Magnitude
+                if low[entry.oreType:lower()] then
+                    if distance < backupDistance then
+                        backup, backupDistance = entry, distance
+                    end
+                elseif distance < bestDistance then
+                    best, bestDistance = entry, distance
+                end
+            end
+        end
+        return best or backup
+    end
+    local function tpTo(position)
+        local character = player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then
+            return false
+        end
+        local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+        look = look.Magnitude > 0.01 and look.Unit or Vector3.new(0, 0, -1)
+        character:PivotTo(CFrame.lookAt(position, position + look))
+        root.AssemblyLinearVelocity = Vector3.zero -- cegah terlempar
+        return true
+    end
+    -- Anti berenang selama mining (posisi di bawah ore sering kena air)
+    local function setSwim(enabled)
+        local _, _, humanoid = C.get()
+        if not humanoid then
+            return
+        end
+        pcall(function()
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.Swimming, enabled)
+            if not enabled and humanoid:GetState() == Enum.HumanoidStateType.Swimming then
+                humanoid:ChangeState(Enum.HumanoidStateType.Running)
+            end
+        end)
+    end
+    MINE.setSwim = setSwim
+
+    -- Ambil drop baru lewat TP (berdiri 4 stud di samping drop, offset Y) lalu tekan E
+    local function collectDropsTp(center, before)
+        local tries = {}
+        while MINE.running and ST.alive do
+            local _, root = C.get()
+            local target, targetPart, best = nil, nil, math.huge
+            for _, item in ipairs(worldItems()) do
+                if not before[item] and (tries[item] or 0) < 3 then
+                    local part = dropPart(item)
+                    local rank = part and MINE.rankOf(item, part)
+                    if rank and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
+                        local distance = rank * 10000 + (root and (part.Position - root.Position).Magnitude or 0)
+                        if distance < best then
+                            target, targetPart, best = item, part, distance
+                        end
+                    end
+                end
+            end
+            if not target or not root then
+                return
+            end
+            tries[target] = (tries[target] or 0) + 1
+            MINE.status = string.format("Ambil drop %s (coba %d)", target.Name, tries[target])
+            local flat = (root.Position - targetPart.Position) * Vector3.new(1, 0, 1)
+            local away = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
+            tpTo(targetPart.Position + away * 4 + Vector3.new(0, CFG.mineDropHeight, 0))
+            task.wait(0.3)
+            C.press(Enum.KeyCode.E)
+            local untilTime = os.clock() + 2
+            while target.Parent and os.clock() < untilTime and MINE.running do
+                task.wait(0.1)
+            end
+            if not target.Parent then
+                MINE.collected += 1
+            end
+        end
+    end
+
+    local function rest()
+        local duration = CFG.mineRestMin + math.random() * math.max(CFG.mineRestMax - CFG.mineRestMin, 0)
+        local untilTime = os.clock() + duration
+        while MINE.running and ST.alive and os.clock() < untilTime do
+            C.pauseGate()
+            MINE.status = string.format("Recharge energi %.0f dtk (%dx mine, %d drop)", untilTime - os.clock(),
+                MINE.mined, MINE.collected)
+            task.wait(0.3)
+        end
+    end
+
+    local function scanLoop()
+        while MINE.running and ST.alive do
+            C.pauseGate()
+            setSwim(false)
+            local _, root = C.get()
+            local results, found = MINE.scanOres()
+            if not found then
+                MINE.status = "Folder Maps.World.Spawn_Ore tidak ada (pindah ke area tambang)"
+                waitFor(3)
+            elseif not root then
+                waitFor(1)
+            else
+                local target = MINE.pickOre(results, root.Position)
+                if not target then
+                    MINE.status = string.format("Tidak ada ore kosong (%d total), scan ulang...", #results)
+                    waitFor(2)
+                else
+                    MINE.status = string.format("TP ke %s (%s)", target.name, target.oreType)
+                    tpTo(target.position + Vector3.new(0, CFG.mineHeight, 0))
+                    waitFor(0.3)
+                    local before = {}
+                    for _, item in ipairs(worldItems()) do
+                        before[item] = true
+                    end
+                    -- Tekan F saat tombol "Mine" muncul; tunggu "Stop Mining" sampai ore habis / batas waktu
+                    local deadline = os.clock() + CFG.mineOreTimeout
+                    local pressed = false
+                    while MINE.running and ST.alive and target.ore.Parent and os.clock() < deadline do
+                        C.pauseGate()
+                        local state = MINE.state()
+                        if state == "mine" then
+                            C.press(Enum.KeyCode.F)
+                            if not pressed then
+                                MINE.mined += 1
+                                pressed = true
+                            end
+                            MINE.status = string.format("Mine %s (%s)", target.name, target.oreType)
+                            waitFor(1.5)
+                        else
+                            MINE.status = state == "mining" and string.format("Menambang %s (%s)... %.0f dtk",
+                                target.name, target.oreType, deadline - os.clock())
+                                or string.format("Menunggu tombol Mine di %s", target.name)
+                            task.wait(math.max(CFG.treeChopCheck, 0.2))
+                        end
+                        if pressed and state == nil and MINE.state() == nil then
+                            break -- tombol hilang setelah menambang = ore selesai
+                        end
+                    end
+                    if target.ore.Parent and os.clock() >= deadline then
+                        skippedOre[target.ore] = os.clock() + 30
+                        MINE.status = target.name .. " tidak habis, dilewati 30 dtk"
+                    end
+                    if MINE.running and pressed then
+                        task.wait(0.8) -- beri waktu drop muncul
+                        if CFG.mineCircle then
+                            walkCircle(target.position)
+                        end
+                        collectDropsTp(target.position, before)
+                        rest()
+                    end
+                end
+            end
+        end
+        setSwim(true)
+        C.holdW(false)
+    end
+
     local function loop()
+        if CFG.mineScanTp then
+            scanLoop()
+            return
+        end
         local spot = nil -- titik ore (posisi berdiri saat menekan Mine)
         while MINE.running and ST.alive do
             C.pauseGate()
@@ -8913,6 +9157,7 @@ local function setupMining()
     function MINE.stop()
         MINE.running = false
         C.holdW(false)
+        pcall(setSwim, true)
         MINE.status = "Berhenti"
     end
 
@@ -8920,8 +9165,30 @@ local function setupMining()
     UI.buildApp = "mining"
     local page = UI.page("MINING", 1)
     UI.section(page, "AUTO MINING")
-    UI.note(page, "Berdiri di dekat ore, tekan START. 'Mine' -> F, 'Stop Mining' -> tunggu, lalu ambil drop (E), "
-        .. "recharge, kembali ke titik ore.", 44)
+    UI.note(page, "SCAN: cari ore terdekat > TP ke bawah ore > 'Mine' = F, 'Stop Mining' = tunggu > ambil drop (E)"
+        .. " > recharge > ore berikutnya.", 44)
+    UI.toggle(page, function()
+        return CFG.mineScanTp and "MODE: SCAN + TP KE BAWAH ORE" or "MODE: DIAM DI 1 ORE (berdiri sendiri)",
+            CFG.mineScanTp and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.mineScanTp = not CFG.mineScanTp
+    end)
+    UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
+    UI.field(page, "mineDropHeight", "Offset Y TP ke drop")
+    UI.field(page, "minePlayerRadius", "Lewati ore kalau ada pemain dalam (stud)")
+    UI.field(page, "mineOreTimeout", "Ore tidak habis dilewati setelah (dtk)")
+    local function textSetting(key, placeholder, label)
+        UI.note(page, label, 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            CFG[key] = box.Text:match("^%s*(.-)%s*$")
+            SET.save()
+            box.Text = tostring(CFG[key])
+        end)
+    end
+    textSetting("mineSkipSP", "SP yang dilewati, misal SP3, SP12", "SP di-skip (pisah koma):")
+    textSetting("mineLowTypes", "jenis ore prioritas rendah, misal Stone", "Ore prioritas rendah:")
     UI.toggle(page, function()
         return "GERAK MELINGKAR sebelum ambil drop: " .. (CFG.mineCircle and "ON" or "OFF"),
             CFG.mineCircle and UI.COL.green or UI.COL.gray
