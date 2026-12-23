@@ -185,7 +185,9 @@ local CFG = {
     mineHeight = -5,         -- AUTO MINING: offset Y TP dari dasar ore (-5 = 5 stud di bawah)
     mineDropHeight = -5,     -- AUTO MINING: offset Y TP saat ambil drop
     mineDropWalk = 4,        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
-    mineDropKey = "F",       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
+    mineDropKey = "F",
+    mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
+    mineScanDropRadius = 80, -- PICK LIST > SCAN DROP: radius dari karakter (stud)       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
     mineSkipSP = "SP47, SP36, SP26", -- AUTO MINING: SP yang dilewati
     mineLowTypes = "Stone",  -- AUTO MINING: jenis ore prioritas rendah (hanya kalau tidak ada yang lain)
     minePlayerRadius = 200,  -- AUTO MINING: lewati ore kalau ada pemain lain sedekat ini (0 = matikan)
@@ -380,7 +382,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -396,7 +398,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineDropKey", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8930,8 +8932,13 @@ local function setupMining()
         if CFG.minePlayerRadius <= 0 then
             return nil
         end
+        local ignore = {}
+        for name in tostring(CFG.mineIgnorePlayers or ""):gmatch("[^,%s]+") do
+            ignore[name:lower()] = true
+        end
         for _, other in ipairs(Players:GetPlayers()) do
-            local character = other ~= player and other.Character
+            local character = other ~= player and not ignore[other.Name:lower()] and not ignore[other.DisplayName:lower()]
+                and other.Character
             local root = character and character:FindFirstChild("HumanoidRootPart")
             if root and (root.Position - position).Magnitude <= CFG.minePlayerRadius then
                 return other
@@ -9473,6 +9480,56 @@ local function setupMining()
         end
     end)
     refreshSp()
+    -- IGNORE PLAYER: pemain ini tidak dihitung saat cek "ada pemain dekat ore"
+    UI.section(page, "IGNORE PLAYER (tidak menghalangi ore)")
+    local ignoreList = UI.list(page)
+    local function ignoreNames()
+        local list = {}
+        for name in tostring(CFG.mineIgnorePlayers or ""):gmatch("[^,%s]+") do
+            table.insert(list, name)
+        end
+        return list
+    end
+    local function refreshIgnore()
+        UI.clearList(ignoreList)
+        local list = ignoreNames()
+        if #list == 0 then
+            UI.listRow(ignoreList, "Belum ada (semua pemain dihitung)", UI.COL.dim, {})
+            return
+        end
+        for index, name in ipairs(list) do
+            UI.listRow(ignoreList, name, UI.COL.text, {
+                { "-", UI.COL.red, function()
+                    table.remove(list, index)
+                    CFG.mineIgnorePlayers = table.concat(list, ", ")
+                    SET.save()
+                    refreshIgnore()
+                end, 30 },
+            }, index)
+        end
+    end
+    local ignoreBox = UI.textBox(page, "username pemain, misal madzzen2022")
+    UI.button(page, "+ TAMBAH IGNORE PLAYER", UI.COL.green, function()
+        local name = ignoreBox.Text:match("^%s*(.-)%s*$")
+        if name == "" or name:find("[,%s]") then
+            setStatus("Isi username dulu")
+            return
+        end
+        local list = ignoreNames()
+        for _, existing in ipairs(list) do
+            if existing:lower() == name:lower() then
+                setStatus(name .. " sudah ada")
+                return
+            end
+        end
+        table.insert(list, name)
+        CFG.mineIgnorePlayers = table.concat(list, ", ")
+        SET.save()
+        ignoreBox.Text = ""
+        refreshIgnore()
+    end)
+    refreshIgnore()
+
     page = UI.page("PICK LIST", 3)
     UI.section(page, "PRIORITY PICK")
     UI.toggle(page, function()
@@ -9551,6 +9608,57 @@ local function setupMining()
         refreshPick()
     end)
     refreshPick()
+
+    -- SCAN DROP: semua drop di workspace.WorldItems dalam radius -> tombol + masukkan ke daftar ambil
+    UI.section(page, "SCAN DROP (WorldItems)")
+    UI.field(page, "mineScanDropRadius", "Radius scan drop dari karakter (stud)")
+    local dropList
+    UI.button(page, "SCAN DROP", UI.COL.purple, function()
+        UI.clearList(dropList)
+        local _, root = C.get()
+        local found = {}
+        for _, item in ipairs(worldItems()) do
+            local part = dropPart(item)
+            if part and root then
+                local distance = (part.Position - root.Position).Magnitude
+                if distance <= CFG.mineScanDropRadius then
+                    table.insert(found, { item = item, part = part, distance = distance })
+                end
+            end
+        end
+        table.sort(found, function(a, b)
+            return a.distance < b.distance
+        end)
+        local lines = { "[Auto Hunt V2] SCAN DROP (" .. #found .. "):" }
+        local inList = {}
+        for _, name in ipairs(splitList(CFG.minePickList)) do
+            inList[name] = true
+        end
+        for index, entry in ipairs(found) do
+            if index > 40 then
+                break
+            end
+            local partName = entry.part.Name
+            table.insert(lines, string.format("  %s | part %s | %.0f stud", entry.item.Name, partName, entry.distance))
+            local listed = inList[partName] or inList[entry.item.Name]
+            UI.listRow(dropList, string.format("%s | %s | %.0f", entry.item.Name, partName, entry.distance),
+                listed and UI.COL.green or UI.COL.text, listed and {} or {
+                    { "+", UI.COL.green, function()
+                        local list, off = splitList(CFG.minePickList), offSet()
+                        table.insert(list, partName)
+                        savePick(list, off)
+                        refreshPick()
+                        setStatus(partName .. " masuk daftar ambil")
+                    end, 30 },
+                }, index)
+        end
+        if #found == 0 then
+            UI.listRow(dropList, "Tidak ada drop dalam radius", UI.COL.dim, {})
+        end
+        print(table.concat(lines, "\n"))
+    end)
+    UI.note(page, "Hijau = sudah ada di daftar. + = masukkan nama part drop itu ke daftar ambil.", 18)
+    dropList = UI.list(page)
     UI.buildApp = "hunt"
 
     task.spawn(function()
