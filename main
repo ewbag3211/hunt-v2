@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.3"
+local SCRIPT_VERSION = "2.1.4"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -187,7 +187,8 @@ local CFG = {
     mineDropHeight = -5,     -- AUTO MINING: offset Y TP saat ambil drop
     mineDropWalk = 6,
     mineDropWait = 3,
-    mineAfterWait = 2,       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
+    mineAfterWait = 2,
+    mineNotify = true,       -- AUTO MINING: kirim pesan Discord (webhook menu WEBHOOK) saat drop di PICK LIST muncul       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
     mineDropKey = "F",
     mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
     mineScanDropRadius = 80, -- PICK LIST > SCAN DROP: radius dari karakter (stud)       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
@@ -401,7 +402,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -7514,6 +7515,29 @@ local function setupWebhook()
         }
     end
 
+    -- Pesan BARU (bukan edit) untuk pemberitahuan sekali kirim, mis. drop langka dari AUTO MINING
+    function FARM.webhookNotify(title, description, color)
+        local url = cleanUrl(CFG.webhookUrl)
+        if not url:find("/webhooks/", 1, true) then
+            return false
+        end
+        task.spawn(function()
+            httpRequest({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode({ embeds = { {
+                    title = title,
+                    description = description,
+                    color = color or 0xf1c40f,
+                    footer = { text = player.Name .. " | V" .. SCRIPT_VERSION },
+                    timestamp = DateTime.now():ToIsoDate(),
+                } } }),
+            })
+        end)
+        return true
+    end
+
     -- Kirim / edit pesan
     function WH.send(forceNew)
         if WH.busy then
@@ -8725,6 +8749,11 @@ setupTree()
 --   -> recharge energi acak [min..max] dtk -> kembali ke titik ore -> ulang
 -- ==========================================================
 local function setupMining()
+    -- Baca isi tas Material dari modul STORAGE (dipakai pemberitahuan drop)
+    local function STO_BAG()
+        local storage = FARM.storage
+        return storage and storage.readBag and storage.readBag("Material") or {}
+    end
     -- Daftar SP skip dari Auto Miner lama (auto_miner_settings.json), dipakai kalau isian masih bawaan
     pcall(function()
         if CFG.mineSkipSP == "SP47, SP36, SP26" and isfile and isfile("auto_miner_settings.json") then
@@ -9047,6 +9076,24 @@ local function setupMining()
             end
             if not target.Parent then
                 MINE.collected += 1
+            end
+            -- Pemberitahuan Discord (sekali per drop, setelah percobaan pertama) + jumlah di tas
+            if CFG.mineNotify and FARM.webhookNotify and tries[target] == 1 then
+                task.delay(1, function()
+                    local partName = targetPart.Name
+                    local total = 0
+                    for _, entry in ipairs(STO_BAG and STO_BAG() or {}) do
+                        if entry.itemId and partName:find(entry.itemId, 1, true) == 1 then
+                            total += entry.count
+                        end
+                    end
+                    local nice = partName:gsub("^Mat_", ""):gsub("Mesh$", ""):gsub("_", " ")
+                    FARM.webhookNotify(string.format("⛏️ %s muncul", nice), string.format(
+                        "SP: **%s**\nStatus: %s\nDi tas: **%s**", MINE.current and MINE.current.name or "?",
+                        target.Parent and "❌ belum terambil (dicoba lagi)" or "✅ diambil",
+                        total > 0 and tostring(total) or "? (nama item di tas belum dikenal)"),
+                        target.Parent and 0xe74c3c or 0x2ecc71)
+                end)
             end
         end
     end
@@ -9422,6 +9469,12 @@ local function setupMining()
     end)
     UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
     UI.field(page, "mineAfterWait", "Setelah Stop Mining hilang, tunggu (dtk)")
+    UI.toggle(page, function()
+        return "DISCORD: kabari drop PICK LIST + jumlah di tas: " .. (CFG.mineNotify and "ON" or "OFF"),
+            CFG.mineNotify and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.mineNotify = not CFG.mineNotify
+    end)
     UI.field(page, "mineDropWait", "Ambil drop: TP ke drop lalu tunggu (dtk)")
     UI.field(page, "minePlayerRadius", "Lewati ore kalau ada pemain dalam (stud)")
     UI.field(page, "mineOreTimeout", "Ore tidak habis dilewati setelah (dtk)")
