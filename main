@@ -9152,45 +9152,69 @@ local function setupMining()
     end
     MINE.markOre = markOre
 
-    -- Semua ore ditandai KUNING (SP di SP LIST: abu-abu), kecuali yang sedang dituju (merah).
-    -- Pakai SelectionBox (tidak ada batas jumlah seperti Highlight), terlihat tembus tanah.
-    local oreBoxes = setmetatable({}, { __mode = "k" }) -- [ore] = SelectionBox
+    -- Semua titik ore ditandai KUNING (SP di SP LIST: abu-abu), kecuali yang sedang dituju (merah).
+    -- Tanda menempel ke KOTAK TAK TERLIHAT milik script per SP (hanya di layarmu), bukan ke ore,
+    -- jadi tetap ada walau ore sudah ditambang / hilang (chunk ore tetap di tempat yang sama).
+    -- SelectionBox: tidak ada batas jumlah seperti Highlight, terlihat tembus tanah.
+    local markers = {} -- [nama SP] = { part, box }
     local YELLOW, GRAY = Color3.fromRGB(255, 210, 40), Color3.fromRGB(120, 120, 120)
+    local function markerFolder()
+        local folder = workspace:FindFirstChild("AutoMiningMarkers")
+        if not folder then
+            folder = Instance.new("Folder")
+            folder.Name = "AutoMiningMarkers"
+            folder.Parent = workspace
+        end
+        return folder
+    end
     function MINE.markAll(results, targetOre)
         if not CFG.mineShowOres then
             MINE.clearAll()
             return
         end
         local skip = nameSet(CFG.mineSkipSP)
-        local alive = {}
+        local targetName = nil
         for _, entry in ipairs(results or {}) do
-            local ore = entry.ore
-            alive[ore] = true
-            local box = oreBoxes[ore]
-            if not box or not box.Parent then
-                box = Instance.new("SelectionBox")
-                box.Name = "AutoMiningOre"
-                box.LineThickness = 0.08
-                box.SurfaceTransparency = 0.75
-                box.Adornee = ore
-                box.Parent = gui
-                oreBoxes[ore] = box
+            local marker = markers[entry.name]
+            local cframe, size = oreCFrame(entry.ore)
+            if cframe then
+                if not marker or not marker.part.Parent then
+                    local part = Instance.new("Part")
+                    part.Name = entry.name
+                    part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch = true, false, false, false
+                    part.Transparency = 1
+                    part.Parent = markerFolder()
+                    local box = Instance.new("SelectionBox")
+                    box.LineThickness = 0.08
+                    box.SurfaceTransparency = 0.75
+                    box.Adornee = part
+                    box.Parent = gui
+                    marker = { part = part, box = box }
+                    markers[entry.name] = marker
+                end
+                marker.part.CFrame, marker.part.Size = cframe, size -- ikut ukuran & posisi ore terbaru
             end
-            local color = skip[entry.name:lower()] and GRAY or YELLOW
-            box.Color3, box.SurfaceColor3 = color, color
-            box.Visible = ore ~= targetOre -- yang dituju pakai tanda merah
+            if entry.ore == targetOre then
+                targetName = entry.name
+            end
         end
-        for ore, box in pairs(oreBoxes) do
-            if not alive[ore] or not ore.Parent then
-                box:Destroy()
-                oreBoxes[ore] = nil
-            end
+        for name, marker in pairs(markers) do
+            local color = skip[name:lower()] and GRAY or YELLOW
+            marker.box.Color3, marker.box.SurfaceColor3 = color, color
+            marker.box.Visible = name ~= targetName -- yang dituju pakai tanda merah
         end
     end
     function MINE.clearAll()
-        for ore, box in pairs(oreBoxes) do
-            box:Destroy()
-            oreBoxes[ore] = nil
+        for name, marker in pairs(markers) do
+            pcall(function()
+                marker.box:Destroy()
+                marker.part:Destroy()
+            end)
+            markers[name] = nil
+        end
+        local folder = workspace:FindFirstChild("AutoMiningMarkers")
+        if folder then
+            folder:Destroy()
         end
     end
 
