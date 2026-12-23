@@ -9018,6 +9018,28 @@ local function setupMining()
         end
     end
 
+    -- Tanda MERAH di ore yang sedang dituju (Highlight di atas segalanya, tetap terlihat
+    -- walau GRAPHIC > TEKSTUR POLOS membuat semua part abu-abu)
+    local function markOre(ore)
+        if MINE.highlight then
+            MINE.highlight:Destroy()
+            MINE.highlight = nil
+        end
+        if ore and ore.Parent then
+            local highlight = Instance.new("Highlight")
+            highlight.Name = "AutoMiningTarget"
+            highlight.Adornee = ore
+            highlight.FillColor = Color3.fromRGB(255, 40, 40)
+            highlight.FillTransparency = 0.35
+            highlight.OutlineColor = Color3.fromRGB(255, 0, 0)
+            highlight.OutlineTransparency = 0
+            highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            highlight.Parent = gui
+            MINE.highlight = highlight
+        end
+    end
+    MINE.markOre = markOre
+
     local function scanLoop()
         while MINE.running and ST.alive do
             C.pauseGate()
@@ -9036,6 +9058,8 @@ local function setupMining()
                     waitFor(2)
                 else
                     MINE.status = string.format("TP ke %s (%s)", target.name, target.oreType)
+                    MINE.current = target
+                    markOre(target.ore)
                     tpTo(target.position + Vector3.new(0, CFG.mineHeight, 0))
                     waitFor(0.3)
                     local before = {}
@@ -9070,6 +9094,7 @@ local function setupMining()
                         skippedOre[target.ore] = os.clock() + 30
                         MINE.status = target.name .. " tidak habis, dilewati 30 dtk"
                     end
+                    markOre(nil)
                     if MINE.running and pressed then
                         task.wait(0.8) -- beri waktu drop muncul
                         if CFG.mineCircle then
@@ -9082,6 +9107,7 @@ local function setupMining()
             end
         end
         setSwim(true)
+        markOre(nil)
         C.holdW(false)
     end
 
@@ -9158,6 +9184,7 @@ local function setupMining()
         MINE.running = false
         C.holdW(false)
         pcall(setSwim, true)
+        pcall(markOre, nil)
         MINE.status = "Berhenti"
     end
 
@@ -9187,7 +9214,72 @@ local function setupMining()
             box.Text = tostring(CFG[key])
         end)
     end
-    textSetting("mineSkipSP", "SP yang dilewati, misal SP3, SP12", "SP di-skip (pisah koma):")
+    -- SP LIST (yang dilewati): tambah dari isian / dari ore yang sedang dituju, hapus per baris
+    UI.section(page, "SP LIST (dilewati)")
+    local spList = UI.list(page)
+    local function spNames()
+        local list = {}
+        for name in tostring(CFG.mineSkipSP or ""):gmatch("[^,%s]+") do
+            table.insert(list, name)
+        end
+        return list
+    end
+    local function saveSp(list)
+        CFG.mineSkipSP = table.concat(list, ", ")
+        SET.save()
+    end
+    local function refreshSp()
+        UI.clearList(spList)
+        local list = spNames()
+        if #list == 0 then
+            UI.listRow(spList, "Belum ada SP yang dilewati", UI.COL.dim, {})
+            return
+        end
+        for index, name in ipairs(list) do
+            UI.listRow(spList, name, UI.COL.text, {
+                { "-", UI.COL.red, function()
+                    table.remove(list, index)
+                    saveSp(list)
+                    refreshSp()
+                    setStatus(name .. " tidak dilewati lagi")
+                end, 30 },
+            }, index)
+        end
+    end
+    local function addSp(name)
+        name = tostring(name or ""):match("^%s*(.-)%s*$")
+        if name == "" or name:find("[,%s]") then
+            setStatus("Isi nama SP dulu, misal SP12")
+            return
+        end
+        local list = spNames()
+        for _, existing in ipairs(list) do
+            if existing:lower() == name:lower() then
+                setStatus(name .. " sudah ada di SP LIST")
+                return
+            end
+        end
+        table.insert(list, name)
+        saveSp(list)
+        refreshSp()
+        setStatus(name .. " ditambahkan ke SP LIST")
+    end
+    local spBox = UI.textBox(page, "nama SP, misal SP12")
+    UI.buttonRow(page, {
+        { "+ TAMBAH SP", UI.COL.green, function()
+            addSp(spBox.Text)
+            spBox.Text = ""
+        end },
+        { "+ SKIP SP YANG DITUJU", UI.COL.orange, function()
+            if MINE.current then
+                addSp(MINE.current.name)
+                skippedOre[MINE.current.ore] = os.clock() + 99999 -- langsung lewati ore ini
+            else
+                setStatus("Belum ada ore yang dituju")
+            end
+        end },
+    })
+    refreshSp()
     textSetting("mineLowTypes", "jenis ore prioritas rendah, misal Stone", "Ore prioritas rendah:")
     UI.toggle(page, function()
         return "GERAK MELINGKAR sebelum ambil drop: " .. (CFG.mineCircle and "ON" or "OFF"),
