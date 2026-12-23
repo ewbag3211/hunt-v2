@@ -171,6 +171,7 @@ local CFG = {
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
     treeTpPlayer = "madzzen2022", -- ENCHANT: tombol TP ke pemain ini (akun storage)
     mineCircle = true,       -- AUTO MINING: jalan melingkar sebelum ambil drop
+    mineShowOres = true,     -- AUTO MINING: tandai semua ore kuning (yang dituju merah)
     mineCircleRadius = 20,
     mineHoldQ = 3,           -- AUTO MINING: tahan Q sekian detik setelah ore selesai (0 = tidak)   -- AUTO MINING: radius melingkar (stud)
     mineDropRadius = 30,     -- AUTO MINING: drop diambil dalam radius ini dari titik ore
@@ -392,7 +393,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -9065,6 +9066,48 @@ local function setupMining()
     end
     MINE.markOre = markOre
 
+    -- Semua ore ditandai KUNING (SP di SP LIST: abu-abu), kecuali yang sedang dituju (merah).
+    -- Pakai SelectionBox (tidak ada batas jumlah seperti Highlight), terlihat tembus tanah.
+    local oreBoxes = setmetatable({}, { __mode = "k" }) -- [ore] = SelectionBox
+    local YELLOW, GRAY = Color3.fromRGB(255, 210, 40), Color3.fromRGB(120, 120, 120)
+    function MINE.markAll(results, targetOre)
+        if not CFG.mineShowOres then
+            MINE.clearAll()
+            return
+        end
+        local skip = nameSet(CFG.mineSkipSP)
+        local alive = {}
+        for _, entry in ipairs(results or {}) do
+            local ore = entry.ore
+            alive[ore] = true
+            local box = oreBoxes[ore]
+            if not box or not box.Parent then
+                box = Instance.new("SelectionBox")
+                box.Name = "AutoMiningOre"
+                box.LineThickness = 0.08
+                box.SurfaceTransparency = 0.75
+                box.Adornee = ore
+                box.Parent = gui
+                oreBoxes[ore] = box
+            end
+            local color = skip[entry.name:lower()] and GRAY or YELLOW
+            box.Color3, box.SurfaceColor3 = color, color
+            box.Visible = ore ~= targetOre -- yang dituju pakai tanda merah
+        end
+        for ore, box in pairs(oreBoxes) do
+            if not alive[ore] or not ore.Parent then
+                box:Destroy()
+                oreBoxes[ore] = nil
+            end
+        end
+    end
+    function MINE.clearAll()
+        for ore, box in pairs(oreBoxes) do
+            box:Destroy()
+            oreBoxes[ore] = nil
+        end
+    end
+
     local function scanLoop()
         while MINE.running and ST.alive do
             C.pauseGate()
@@ -9078,6 +9121,7 @@ local function setupMining()
                 waitFor(1)
             else
                 local target = MINE.pickOre(results, root.Position)
+                MINE.markAll(results, target and target.ore)
                 if not target then
                     MINE.status = string.format("Tidak ada ore kosong (%d total), scan ulang...", #results)
                     waitFor(2)
@@ -9131,6 +9175,7 @@ local function setupMining()
         end
         setSwim(true)
         markOre(nil)
+        MINE.clearAll()
         C.holdW(false)
     end
 
@@ -9208,6 +9253,7 @@ local function setupMining()
         C.holdW(false)
         pcall(setSwim, true)
         pcall(markOre, nil)
+        pcall(MINE.clearAll)
         MINE.status = "Berhenti"
     end
 
@@ -9222,6 +9268,15 @@ local function setupMining()
             CFG.mineScanTp and UI.COL.green or UI.COL.gray
     end, function()
         CFG.mineScanTp = not CFG.mineScanTp
+    end)
+    UI.toggle(page, function()
+        return "TANDAI ORE (kuning, dituju merah): " .. (CFG.mineShowOres and "ON" or "OFF"),
+            CFG.mineShowOres and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.mineShowOres = not CFG.mineShowOres
+        if not CFG.mineShowOres then
+            MINE.clearAll()
+        end
     end)
     UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
     UI.field(page, "mineDropHeight", "Offset Y TP ke drop")
