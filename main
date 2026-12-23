@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.7"
+local SCRIPT_VERSION = "2.1.8"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -8956,7 +8956,7 @@ local function setupMining()
                     local bottom = ore and oreBottom(ore)
                     if bottom then
                         table.insert(results, { name = spawnPoint.Name, oreType = oreType.Name:sub(5), ore = ore,
-                            position = bottom })
+                            position = bottom, chunk = oreType, sp = spawnPoint })
                     end
                 end
             end
@@ -9300,6 +9300,17 @@ local function setupMining()
     end
 
     -- Ore sudah hancur? objek dihapus ATAU semua part-nya tak terlihat (chunk tetap ada tapi disembunyikan)
+    -- Chunk di SP sudah hilang? (Ore_<jenis> tidak ada lagi di SP-nya, Ore di dalamnya hilang, atau tak terlihat)
+    local function chunkGone(target)
+        local chunk, sp = target.chunk, target.sp
+        if chunk and (not chunk.Parent or (sp and chunk.Parent ~= sp)) then
+            return true
+        end
+        if chunk and not chunk:FindFirstChild("Ore") then
+            return true
+        end
+        return false
+    end
     local function oreGone(ore)
         if not ore.Parent then
             return true
@@ -9352,8 +9363,8 @@ local function setupMining()
                     local noButtonSince, qTaps = os.clock(), 0
                     local idleSince, oreDone = nil, false -- idleSince = sejak kapan tombol hilang setelah menambang
                     while MINE.running and ST.alive and os.clock() < deadline do
-                        if oreGone(target.ore) then
-                            oreDone = true
+                        if chunkGone(target) or oreGone(target.ore) then
+                            oreDone = true -- chunk SP ini sudah hilang = ore selesai
                             break
                         end
                         C.pauseGate()
@@ -9382,21 +9393,16 @@ local function setupMining()
                                 or (qTaps > 0 and MINE.status or string.format("Menunggu tombol Mine di %s", target.name))
                             task.wait(math.max(CFG.treeChopCheck, 0.2))
                         end
-                        -- Ore SELESAI: tombol hilang [mineDoneDelay] dtk BERTURUT-TURUT setelah menambang.
-                        -- Hilang sebentar / kembali jadi "Mine" di tengah chunk keras = belum selesai.
-                        if pressed and state == nil then
-                            idleSince = idleSince or os.clock()
-                            if os.clock() - idleSince >= CFG.mineDoneDelay then
-                                oreDone = true
-                                break
-                            end
-                        else
-                            idleSince = nil
+                        -- Selama masih menambang ("Stop Mining"), batas waktu diperpanjang: chunk keras
+                        -- (Aurorite, Lumite, ...) tidak ditinggal di tengah jalan. Batas waktu hanya untuk
+                        -- kondisi macet (tombol tidak muncul / tidak ada progres).
+                        if state == "mining" then
+                            deadline = os.clock() + CFG.mineOreTimeout
                         end
                     end
                     if not oreDone and os.clock() >= deadline then
                         skippedOre[target.ore] = os.clock() + 30
-                        MINE.status = target.name .. " tidak habis, dilewati 30 dtk"
+                        MINE.status = target.name .. " macet (tidak ada progres), dilewati 30 dtk"
                     end
                     markOre(nil)
                     -- Langkah setelah-ore HANYA kalau ore benar-benar hancur (bukan karena batas waktu habis)
@@ -9519,7 +9525,6 @@ local function setupMining()
         end
     end)
     UI.field(page, "mineHeight", "Offset Y TP ke ore (-5 = di bawah)")
-    UI.field(page, "mineDoneDelay", "Ore selesai: tombol hilang berturut-turut (dtk)")
     UI.field(page, "mineAfterWait", "Setelah Stop Mining hilang, tunggu (dtk)")
     UI.toggle(page, function()
         return "DISCORD: kabari drop PICK LIST + jumlah di tas: " .. (CFG.mineNotify and "ON" or "OFF"),
