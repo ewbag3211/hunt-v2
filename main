@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.4"
+local SCRIPT_VERSION = "2.1.5"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -193,7 +193,9 @@ local CFG = {
     mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
     mineScanDropRadius = 80, -- PICK LIST > SCAN DROP: radius dari karakter (stud)       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
     mineSkipSP = "SP47, SP36, SP26", -- AUTO MINING: SP yang dilewati
-    mineLowTypes = "Stone",  -- AUTO MINING: jenis ore prioritas rendah (hanya kalau tidak ada yang lain)
+    mineLowTypes = "Stone",  -- (lama, tidak dipakai lagi: diganti CHUNK LIST)
+    mineChunkList = "",      -- AUTO MINING > CHUNK LIST: jenis ore berurutan (atas = prioritas), pisah koma
+    mineChunkOff = "",       -- AUTO MINING > CHUNK LIST: jenis yang dimatikan (tidak ditambang)
     minePlayerRadius = 200,  -- AUTO MINING: lewati ore kalau ada pemain lain sedekat ini (0 = matikan)
     mineOreTimeout = 30,     -- AUTO MINING: ore yang tidak habis sekian dtk dilewati        -- AUTO MINING: material di daftar PICK yang dimatikan (OFF), pisah koma        -- AUTO MINING: recharge energi maksimal (dtk)
     treeAutoChop = true,
@@ -402,7 +404,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8985,24 +8987,40 @@ local function setupMining()
         end
         return set
     end
-    -- Ore terdekat: bukan SP skip, bukan yang sedang dilewati, tidak ada pemain lain; Stone terakhir
+    -- Peringkat jenis ore dari CHUNK LIST: posisi di daftar (1 = paling atas). OFF = nil (tidak ditambang).
+    -- Jenis yang belum ada di daftar = di bawah semua (tetap ditambang).
+    function MINE.chunkRank(oreType)
+        local lower = tostring(oreType):lower()
+        for name in tostring(CFG.mineChunkOff or ""):gmatch("[^,%s]+") do
+            if name:lower() == lower then
+                return nil
+            end
+        end
+        local index = 0
+        for name in tostring(CFG.mineChunkList or ""):gmatch("[^,%s]+") do
+            index += 1
+            if name:lower() == lower then
+                return index
+            end
+        end
+        return index + 1
+    end
+    -- Ore tujuan: jenis prioritas tertinggi dulu (CHUNK LIST), lalu terdekat. Lewati SP skip,
+    -- ore yang sedang dilewati, jenis OFF, dan ore yang ada pemain lain di dekatnya.
     function MINE.pickOre(results, from)
-        local skip, low, now = nameSet(CFG.mineSkipSP), nameSet(CFG.mineLowTypes), os.clock()
-        local best, bestDistance, backup, backupDistance = nil, math.huge, nil, math.huge
+        local skip, now = nameSet(CFG.mineSkipSP), os.clock()
+        local best, bestScore = nil, math.huge
         for _, entry in ipairs(results) do
             local until_ = skippedOre[entry.ore]
-            if not skip[entry.name:lower()] and (not until_ or now >= until_) and not nearbyPlayer(entry.position) then
-                local distance = (entry.position - from).Magnitude
-                if low[entry.oreType:lower()] then
-                    if distance < backupDistance then
-                        backup, backupDistance = entry, distance
-                    end
-                elseif distance < bestDistance then
-                    best, bestDistance = entry, distance
+            local rank = MINE.chunkRank(entry.oreType)
+            if rank and not skip[entry.name:lower()] and (not until_ or now >= until_) and not nearbyPlayer(entry.position) then
+                local score = rank * 100000 + (entry.position - from).Magnitude
+                if score < bestScore then
+                    best, bestScore = entry, score
                 end
             end
         end
-        return best or backup
+        return best
     end
     local function tpTo(position)
         local character = player.Character
@@ -9488,7 +9506,6 @@ local function setupMining()
             box.Text = tostring(CFG[key])
         end)
     end
-    textSetting("mineLowTypes", "jenis ore prioritas rendah, misal Stone", "Ore prioritas rendah:")
     textSetting("mineDropKey", "tombol, misal F atau E", "Tombol tekan pilihan ambil drop:")
     UI.toggle(page, function()
         return "JALAN MELINGKAR setelah hadap bawah: " .. (CFG.mineCircle and "ON" or "OFF"),
@@ -9624,7 +9641,118 @@ local function setupMining()
     end)
     refreshIgnore()
 
-    page = UI.page("PICK LIST", 3)
+    -- ---------- CHUNK LIST: jenis ore di dalam SP (Ore_Aurorite, Ore_Stone, ...) ----------
+    page = UI.page("CHUNK LIST", 3)
+    UI.section(page, "CHUNK LIST (jenis ore)")
+    UI.note(page, "ON = ditambang. Urutan = prioritas (atas dituju dulu, lalu terdekat). SCAN CHUNK menambah jenis baru.", 30)
+    local chunkList = UI.list(page)
+    local chunkCount = {}
+    local function chunkNames(key)
+        local list = {}
+        for name in tostring(CFG[key] or ""):gmatch("[^,%s]+") do
+            table.insert(list, name)
+        end
+        return list
+    end
+    local function saveChunks(list, off)
+        CFG.mineChunkList = table.concat(list, ",")
+        local offList = {}
+        for name in pairs(off) do
+            table.insert(offList, name)
+        end
+        CFG.mineChunkOff = table.concat(offList, ",")
+        SET.save()
+    end
+    local function refreshChunks()
+        UI.clearList(chunkList)
+        local list = chunkNames("mineChunkList")
+        local off = {}
+        for _, name in ipairs(chunkNames("mineChunkOff")) do
+            off[name] = true
+        end
+        if #list == 0 then
+            UI.listRow(chunkList, "Kosong: tekan SCAN CHUNK (sementara semua jenis ditambang)", UI.COL.dim, {})
+            return
+        end
+        for index, name in ipairs(list) do
+            local on = not off[name]
+            UI.listRow(chunkList, string.format("%d. %s%s", index, name,
+                chunkCount[name] and string.format(" (%d SP)", chunkCount[name]) or ""),
+                on and UI.COL.text or UI.COL.dim, {
+                    { on and "ON" or "OFF", on and UI.COL.green or UI.COL.gray, function()
+                        off[name] = on or nil
+                        saveChunks(list, off)
+                        refreshChunks()
+                    end, 40 },
+                    { "^", UI.COL.blue, function()
+                        if index > 1 then
+                            list[index], list[index - 1] = list[index - 1], list[index]
+                            saveChunks(list, off)
+                            refreshChunks()
+                        end
+                    end, 26 },
+                    { "v", UI.COL.blue, function()
+                        if index < #list then
+                            list[index], list[index + 1] = list[index + 1], list[index]
+                            saveChunks(list, off)
+                            refreshChunks()
+                        end
+                    end, 26 },
+                    { "X", UI.COL.red, function()
+                        table.remove(list, index)
+                        off[name] = nil
+                        saveChunks(list, off)
+                        refreshChunks()
+                    end, 26 },
+                }, index)
+        end
+    end
+    UI.button(page, "SCAN CHUNK", UI.COL.purple, function()
+        local results, found = MINE.scanOres()
+        if not found then
+            setStatus("Folder Maps.World.Spawn_Ore tidak ada (pindah ke area tambang)")
+            return
+        end
+        chunkCount = {}
+        for _, entry in ipairs(results) do
+            chunkCount[entry.oreType] = (chunkCount[entry.oreType] or 0) + 1
+        end
+        local list = chunkNames("mineChunkList")
+        local off = {}
+        for _, name in ipairs(chunkNames("mineChunkOff")) do
+            off[name] = true
+        end
+        local known, added = {}, {}
+        for _, name in ipairs(list) do
+            known[name:lower()] = true
+        end
+        for oreType in pairs(chunkCount) do
+            if not known[oreType:lower()] then
+                table.insert(added, oreType)
+            end
+        end
+        table.sort(added, function(a, b)
+            if (a:lower() == "stone") ~= (b:lower() == "stone") then
+                return b:lower() == "stone" -- Stone selalu paling bawah
+            end
+            return a < b
+        end)
+        for _, name in ipairs(added) do
+            table.insert(list, name)
+        end
+        saveChunks(list, off)
+        refreshChunks()
+        local parts = {}
+        for oreType, count in pairs(chunkCount) do
+            table.insert(parts, oreType .. " x" .. count)
+        end
+        table.sort(parts)
+        print("[Auto Hunt V2] SCAN CHUNK: " .. table.concat(parts, ", "))
+        setStatus(string.format("SCAN CHUNK: %d jenis, %d baru ditambahkan", #parts, #added))
+    end)
+    refreshChunks()
+
+    page = UI.page("PICK LIST", 4)
     UI.section(page, "PRIORITY PICK")
     UI.toggle(page, function()
         return CFG.minePickOnly and "AMBIL: HANYA yang ada di daftar PICK" or "AMBIL: SEMUA drop baru",
