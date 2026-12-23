@@ -9138,6 +9138,9 @@ local function setupMining()
                     -- Tekan F saat tombol "Mine" muncul; tunggu "Stop Mining" sampai ore habis / batas waktu
                     local deadline = os.clock() + CFG.mineOreTimeout
                     local pressed = false
+                    -- Tombol "Mine" tidak muncul 2 dtk = pickaxe belum dipegang -> tekan Q (maks 3x per ore,
+                    -- karena Q bisa juga MELEPAS pickaxe kalau ternyata sudah dipegang)
+                    local noButtonSince, qTaps = os.clock(), 0
                     while MINE.running and ST.alive and target.ore.Parent and os.clock() < deadline do
                         C.pauseGate()
                         local state = MINE.state()
@@ -9150,9 +9153,19 @@ local function setupMining()
                             MINE.status = string.format("Mine %s (%s)", target.name, target.oreType)
                             waitFor(1.5)
                         else
+                            if state == nil and not pressed then
+                                if os.clock() - noButtonSince >= 2 and qTaps < 3 then
+                                    qTaps += 1
+                                    C.press(Enum.KeyCode.Q)
+                                    MINE.status = string.format("Tombol Mine tidak muncul: tekan Q (pegang pickaxe) %d/3", qTaps)
+                                    noButtonSince = os.clock() -- tunggu 2 dtk lagi sebelum Q berikutnya
+                                end
+                            else
+                                noButtonSince = os.clock()
+                            end
                             MINE.status = state == "mining" and string.format("Menambang %s (%s)... %.0f dtk",
                                 target.name, target.oreType, deadline - os.clock())
-                                or string.format("Menunggu tombol Mine di %s", target.name)
+                                or (qTaps > 0 and MINE.status or string.format("Menunggu tombol Mine di %s", target.name))
                             task.wait(math.max(CFG.treeChopCheck, 0.2))
                         end
                         if pressed and state == nil and MINE.state() == nil then
