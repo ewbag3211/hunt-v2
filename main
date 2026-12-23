@@ -9214,72 +9214,6 @@ local function setupMining()
             box.Text = tostring(CFG[key])
         end)
     end
-    -- SP LIST (yang dilewati): tambah dari isian / dari ore yang sedang dituju, hapus per baris
-    UI.section(page, "SP LIST (dilewati)")
-    local spList = UI.list(page)
-    local function spNames()
-        local list = {}
-        for name in tostring(CFG.mineSkipSP or ""):gmatch("[^,%s]+") do
-            table.insert(list, name)
-        end
-        return list
-    end
-    local function saveSp(list)
-        CFG.mineSkipSP = table.concat(list, ", ")
-        SET.save()
-    end
-    local function refreshSp()
-        UI.clearList(spList)
-        local list = spNames()
-        if #list == 0 then
-            UI.listRow(spList, "Belum ada SP yang dilewati", UI.COL.dim, {})
-            return
-        end
-        for index, name in ipairs(list) do
-            UI.listRow(spList, name, UI.COL.text, {
-                { "-", UI.COL.red, function()
-                    table.remove(list, index)
-                    saveSp(list)
-                    refreshSp()
-                    setStatus(name .. " tidak dilewati lagi")
-                end, 30 },
-            }, index)
-        end
-    end
-    local function addSp(name)
-        name = tostring(name or ""):match("^%s*(.-)%s*$")
-        if name == "" or name:find("[,%s]") then
-            setStatus("Isi nama SP dulu, misal SP12")
-            return
-        end
-        local list = spNames()
-        for _, existing in ipairs(list) do
-            if existing:lower() == name:lower() then
-                setStatus(name .. " sudah ada di SP LIST")
-                return
-            end
-        end
-        table.insert(list, name)
-        saveSp(list)
-        refreshSp()
-        setStatus(name .. " ditambahkan ke SP LIST")
-    end
-    local spBox = UI.textBox(page, "nama SP, misal SP12")
-    UI.buttonRow(page, {
-        { "+ TAMBAH SP", UI.COL.green, function()
-            addSp(spBox.Text)
-            spBox.Text = ""
-        end },
-        { "+ SKIP SP YANG DITUJU", UI.COL.orange, function()
-            if MINE.current then
-                addSp(MINE.current.name)
-                skippedOre[MINE.current.ore] = os.clock() + 99999 -- langsung lewati ore ini
-            else
-                setStatus("Belum ada ore yang dituju")
-            end
-        end },
-    })
-    refreshSp()
     textSetting("mineLowTypes", "jenis ore prioritas rendah, misal Stone", "Ore prioritas rendah:")
     UI.toggle(page, function()
         return "GERAK MELINGKAR sebelum ambil drop: " .. (CFG.mineCircle and "ON" or "OFF"),
@@ -9372,12 +9306,86 @@ local function setupMining()
         HUNT.toggleApp("mining")
     end)
     MINE.info = UI.info(page, 28)
+
+    -- SP LIST (yang dilewati): tambah dari isian / dari ore yang sedang dituju, hapus per baris
+    page = UI.page("LIST ORE", 2)
+    UI.section(page, "SP SEKARANG")
+    MINE.spInfo = UI.info(page, 26)
+    UI.section(page, "SP LIST (dilewati)")
+    local spList = UI.list(page)
+    local function spNames()
+        local list = {}
+        for name in tostring(CFG.mineSkipSP or ""):gmatch("[^,%s]+") do
+            table.insert(list, name)
+        end
+        return list
+    end
+    local function saveSp(list)
+        CFG.mineSkipSP = table.concat(list, ", ")
+        SET.save()
+    end
+    local function refreshSp()
+        UI.clearList(spList)
+        local list = spNames()
+        if #list == 0 then
+            UI.listRow(spList, "Belum ada SP yang dilewati", UI.COL.dim, {})
+            return
+        end
+        for index, name in ipairs(list) do
+            UI.listRow(spList, name, UI.COL.text, {
+                { "-", UI.COL.red, function()
+                    table.remove(list, index)
+                    saveSp(list)
+                    refreshSp()
+                    setStatus(name .. " tidak dilewati lagi")
+                end, 30 },
+            }, index)
+        end
+    end
+    local function addSp(name)
+        name = tostring(name or ""):match("^%s*(.-)%s*$")
+        if name == "" or name:find("[,%s]") then
+            setStatus("Isi nama SP dulu, misal SP12")
+            return
+        end
+        local list = spNames()
+        for _, existing in ipairs(list) do
+            if existing:lower() == name:lower() then
+                setStatus(name .. " sudah ada di SP LIST")
+                return
+            end
+        end
+        table.insert(list, name)
+        saveSp(list)
+        refreshSp()
+        setStatus(name .. " ditambahkan ke SP LIST")
+    end
+    local spBox = UI.textBox(page, "kosong = SP yang sedang dituju | atau ketik, misal SP12")
+    UI.button(page, "+ TAMBAH SP (kosong = SP sekarang)", UI.COL.green, function()
+        local typed = spBox.Text:match("^%s*(.-)%s*$")
+        if typed ~= "" then
+            addSp(typed)
+            spBox.Text = ""
+        elseif MINE.current then
+            addSp(MINE.current.name)
+            skippedOre[MINE.current.ore] = os.clock() + 99999 -- langsung lewati ore ini
+        else
+            setStatus("Belum ada SP yang dituju (START mining dulu, atau ketik nama SP)")
+        end
+    end)
+    refreshSp()
     UI.buildApp = "hunt"
 
     task.spawn(function()
         while ST.alive do
             if UI.currentTab == "MINING" and MINE.info then
                 MINE.info.Text = (MINE.running and "JALAN | " or "") .. MINE.status
+            end
+            if UI.currentTab == "LIST ORE" and MINE.spInfo then
+                local current = MINE.current
+                MINE.spInfo.Text = current and string.format("%s (%s) | posisi %.0f, %.0f, %.0f", current.name,
+                    current.oreType, current.position.X, current.position.Y, current.position.Z)
+                    or "Belum ada (START mining dulu)"
             end
             task.wait(0.5)
         end
