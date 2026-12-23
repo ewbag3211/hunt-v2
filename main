@@ -177,7 +177,7 @@ local CFG = {
     mineRestMax = 12,
     minePickOnly = true,     -- AUTO MINING: hanya ambil drop yang ada di daftar PICK
     minePickList = "Mat_GoldVeinedQuartz_GoldMesh,Mat_HematiteMesh,Mat_AuroriteMesh,Mat_GalenaMesh",
-    minePriority = "GoldVeinedQuartz", -- AUTO MINING: drop prioritas (sebagian nama), diambil paling dulu        -- AUTO MINING: recharge energi maksimal (dtk)
+    minePickOff = "",        -- AUTO MINING: material di daftar PICK yang dimatikan (OFF), pisah koma        -- AUTO MINING: recharge energi maksimal (dtk)
     treeAutoChop = true,
     treeChopCheck = 0.5,   -- AUTO CHOP: cek tombol Chop tiap ... detik (besarkan untuk device lemah)   -- CLICKER: tekan F HANYA saat tombol "Chop" muncul (tidak pernah saat "Stop Chopping")
     treeLock = true,       -- CLICKER: kunci kamera & karakter selama jalan
@@ -384,7 +384,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePriority", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8790,28 +8790,26 @@ local function setupMining()
         end
         return list
     end
-    local function allowed(item, part)
-        if not CFG.minePickOnly then
-            return true
+    -- Peringkat drop: posisi di daftar PICK (1 = paling atas = paling dulu), hanya yang ON.
+    -- Tidak ada di daftar: diambil paling akhir kalau AMBIL = SEMUA, selain itu dilewati (nil).
+    local function offSet()
+        local set = {}
+        for _, name in ipairs(splitList(CFG.minePickOff)) do
+            set[name] = true
         end
-        for _, name in ipairs(splitList(CFG.minePickList)) do
-            if part.Name == name or item.Name == name then
-                return true
-            end
-        end
-        return false
+        return set
     end
-    local function isPriority(item, part)
-        local names = (item.Name .. " " .. part.Name):lower()
-        for _, keyword in ipairs(splitList(CFG.minePriority)) do
-            if names:find(keyword:lower(), 1, true) then
-                return true
+    local function rankOf(item, part)
+        local off = offSet()
+        for index, name in ipairs(splitList(CFG.minePickList)) do
+            if part.Name == name or item.Name == name then
+                return not off[name] and index or nil
             end
         end
-        return false
+        return (not CFG.minePickOnly) and 1000 or nil
     end
     -- Datangi drop baru (muncul setelah mulai menambang, dekat titik ore) lalu tekan E.
-    -- Urutan: drop PRIORITAS dulu, lalu yang terdekat. Drop di luar daftar PICK diabaikan.
+    -- Urutan: peringkat di daftar PICK dulu (atas = dulu), lalu yang terdekat.
     local function collectDrops(center, before)
         local tries = {}
         while MINE.running and ST.alive do
@@ -8820,11 +8818,9 @@ local function setupMining()
             for _, item in ipairs(worldItems()) do
                 if not before[item] and (tries[item] or 0) < 3 then
                     local part = dropPart(item)
-                    if part and allowed(item, part) and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
-                        local distance = root and (part.Position - root.Position).Magnitude or 0
-                        if isPriority(item, part) then
-                            distance -= 100000 -- prioritas selalu didahulukan
-                        end
+                    local rank = part and rankOf(item, part)
+                    if rank and AREA.flatDist(part.Position, center) <= CFG.mineDropRadius then
+                        local distance = rank * 10000 + (root and (part.Position - root.Position).Magnitude or 0)
                         if distance < best then
                             target, targetPart, best = item, part, distance
                         end
@@ -8941,18 +8937,76 @@ local function setupMining()
     end, function()
         CFG.minePickOnly = not CFG.minePickOnly
     end)
-    local function listSetting(key, placeholder, label, height)
-        UI.note(page, label, height or 18)
-        local box = UI.textBox(page, placeholder)
-        box.Text = tostring(CFG[key])
-        UI.connect(box.FocusLost, function()
-            CFG[key] = box.Text:match("^%s*(.-)%s*$")
-            SET.save()
-            box.Text = tostring(CFG[key])
-        end)
+    UI.note(page, "ON = diambil. Urutan = prioritas (atas diambil dulu). Nama = nama part drop di WorldItems.", 30)
+    local pickList = UI.list(page)
+    local function savePick(list, off)
+        local offNames = {}
+        for name in pairs(off) do
+            table.insert(offNames, name)
+        end
+        CFG.minePickList = table.concat(list, ",")
+        CFG.minePickOff = table.concat(offNames, ",")
+        SET.save()
     end
-    listSetting("minePickList", "nama part drop, pisah koma", "Daftar PICK (nama part persis, pisah koma):")
-    listSetting("minePriority", "sebagian nama, pisah koma", "PRIORITAS (diambil paling dulu, sebagian nama):")
+    local function refreshPick()
+        UI.clearList(pickList)
+        local list, off = splitList(CFG.minePickList), offSet()
+        if #list == 0 then
+            UI.listRow(pickList, "Daftar kosong (tambah di bawah)", UI.COL.dim, {})
+            return
+        end
+        for index, name in ipairs(list) do
+            local on = not off[name]
+            UI.listRow(pickList, string.format("%d. %s", index, name:gsub("^Mat_", ""):gsub("Mesh$", "")),
+                on and UI.COL.text or UI.COL.dim, {
+                    { on and "ON" or "OFF", on and UI.COL.green or UI.COL.gray, function()
+                        off[name] = on or nil
+                        savePick(list, off)
+                        refreshPick()
+                    end, 40 },
+                    { "^", UI.COL.blue, function()
+                        if index > 1 then
+                            list[index], list[index - 1] = list[index - 1], list[index]
+                            savePick(list, off)
+                            refreshPick()
+                        end
+                    end, 26 },
+                    { "v", UI.COL.blue, function()
+                        if index < #list then
+                            list[index], list[index + 1] = list[index + 1], list[index]
+                            savePick(list, off)
+                            refreshPick()
+                        end
+                    end, 26 },
+                    { "X", UI.COL.red, function()
+                        table.remove(list, index)
+                        off[name] = nil
+                        savePick(list, off)
+                        refreshPick()
+                    end, 26 },
+                }, index)
+        end
+    end
+    local addBox = UI.textBox(page, "tambah material: nama part, misal Mat_GalenaMesh")
+    UI.button(page, "+ TAMBAH MATERIAL", UI.COL.green, function()
+        local name = addBox.Text:match("^%s*(.-)%s*$")
+        if name == "" or name:find(",") then
+            setStatus("Isi nama part dulu (tanpa koma)")
+            return
+        end
+        local list, off = splitList(CFG.minePickList), offSet()
+        for _, existing in ipairs(list) do
+            if existing == name then
+                setStatus(name .. " sudah ada")
+                return
+            end
+        end
+        table.insert(list, name)
+        savePick(list, off)
+        addBox.Text = ""
+        refreshPick()
+    end)
+    refreshPick()
     UI.field(page, "mineRestMin", "Recharge minimal (dtk)")
     UI.field(page, "mineRestMax", "Recharge maksimal (dtk)")
     UI.button(page, "START / STOP MINING", UI.COL.blue, function()
