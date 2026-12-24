@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.10"
+local SCRIPT_VERSION = "2.1.11"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -171,6 +171,11 @@ local CFG = {
     treeClickCount = 1,    -- CLICKER: tekan F per putaran
     treeClickDelay = 15,   -- CLICKER: jeda antar putaran (detik)
     treeTpPlayer = "madzzen2022", -- ENCHANT: tombol TP ke pemain ini (akun storage)
+    clawTarget = "Prize_Mat_BriarVine", -- AUTO CLAW: nama prize target di folder Prizes
+    clawTolerance = 0.3,     -- AUTO CLAW: capit dianggap pas kalau selisih < ini (stud)
+    clawDropWait = 8,        -- AUTO CLAW: tunggu setelah Drop sebelum main lagi (dtk)
+    clawMaxPlays = 10,       -- AUTO CLAW: batas main per AUTO (0 = tanpa batas)
+    clawAutoRefresh = true,  -- AUTO CLAW: daftar prize diperbarui tiap 1 dtk
     mineCircle = true,       -- AUTO MINING: jalan melingkar sebelum ambil drop
     mineShowOres = true,     -- AUTO MINING: tandai semua ore kuning (yang dituju merah)
     mineCircleRadius = 20,
@@ -390,7 +395,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineDoneDelay = { min = 0.5, max = 15 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, clawTolerance = { min = 0.05, max = 5 }, clawDropWait = { min = 1, max = 60 }, clawMaxPlays = { min = 0, max = 9999 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineDoneDelay = { min = 0.5, max = 15 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -406,7 +411,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineGold", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "clawTarget", "clawAutoRefresh", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineGold", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -3372,6 +3377,7 @@ local UI = {
         { key = "farm", label = "AUTO FARM" },
         { key = "tree", label = "AUTO TREE" },
         { key = "mining", label = "AUTO MINING" },
+        { key = "claw", label = "AUTO CLAW" },
         { key = "graphic", label = "GRAPHIC" },
         { key = "webhook", label = "WEBHOOK" },
         { key = "save", label = "SAVE / RELOAD" },
@@ -10076,6 +10082,445 @@ local function setupMining()
     end)
 end
 setupMining()
+
+-- ==========================================================
+-- AUTO CLAW (mesin capit Event_ClawMachine) - dipindah dari auto_claw.lua
+--   1. Cari prize target (folder Prizes) terdekat dari capit
+--   2. Geser capit pakai W/A/S/D sampai ClawMotor tepat di atas prize (X/Z saja)
+--   3. Remotes.ClawMachine.Drop:FireServer() > tunggu capit turun-naik
+--   4. AUTO: ulangi sampai batas "Maks main"
+-- KALIBRASI otomatis sebelum main pertama (tekan D & W sebentar, ukur arah + kecepatan capit),
+-- jadi arah mesin tidak masalah. WAJIB sudah masuk MODE MESIN CAPIT (W/A/S/D menggerakkan capit).
+-- Tombol (saat menu AUTO CLAW terbuka): 5 = start/stop auto | F8 = refresh prize
+-- ==========================================================
+local function setupClaw()
+    local FLAT = Vector3.new(1, 0, 1)
+    local MACHINE = "Event_ClawMachine"
+    local CALIB_PRESS, SETTLE, MAX_TAPS, ALIGN_TIMEOUT = 0.4, 0.25, 20, 25
+    local CS = { busy = false, auto = false, plays = 0, calib = nil, status = "Siap. Masuk mode mesin capit dulu." }
+
+    local function machine()
+        return workspace:FindFirstChild(MACHINE)
+    end
+    local function motor()
+        local m = machine()
+        local housing = m and m:FindFirstChild("ClawHousing")
+        return housing and housing:FindFirstChild("ClawMotor")
+    end
+    local function positionOf(object)
+        if not object or not object.Parent then
+            return nil
+        end
+        if object:IsA("BasePart") then
+            return object.Position
+        end
+        local ok, cframe = pcall(function()
+            return object:IsA("Model") and (object:GetBoundingBox()) or object:GetPivot()
+        end)
+        return ok and cframe and cframe.Position or nil
+    end
+    local function motorPos()
+        return positionOf(motor())
+    end
+    local function prizesFolder()
+        local m = machine()
+        return m and m:FindFirstChild("Prizes")
+    end
+    local function findTargets()
+        local list = {}
+        local folder, mp = prizesFolder(), motorPos()
+        for _, prize in ipairs(folder and folder:GetChildren() or {}) do
+            if prize.Name == CFG.clawTarget then
+                local position = positionOf(prize)
+                if position then
+                    table.insert(list, { prize = prize, pos = position, dist = mp and ((position - mp) * FLAT).Magnitude or 0 })
+                end
+            end
+        end
+        table.sort(list, function(a, b)
+            return a.dist < b.dist
+        end)
+        return list
+    end
+    local function dropRemote()
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local claw = remotes and remotes:FindFirstChild("ClawMachine")
+        return claw and claw:FindFirstChild("Drop")
+    end
+
+    -- Tombol W/A/S/D (dicatat supaya bisa dilepas semua)
+    local held = {}
+    local function key(code, down)
+        if (held[code] or false) == down then
+            return
+        end
+        held[code] = down
+        VIM:SendKeyEvent(down, code, false, game)
+    end
+    local function releaseKeys()
+        for code, down in pairs(held) do
+            if down then
+                key(code, false)
+            end
+        end
+    end
+    local function clawWait(seconds)
+        local t = 0
+        while t < seconds do
+            if not ST.alive or not CS.busy then
+                return false
+            end
+            C.pauseGate()
+            t += task.wait()
+        end
+        return true
+    end
+
+    -- Kalibrasi: tekan D lalu W sebentar, ukur gerak capit
+    local function measure(code)
+        local before = motorPos()
+        if not before then
+            return nil
+        end
+        key(code, true)
+        local ok = clawWait(CALIB_PRESS)
+        key(code, false)
+        if not ok or not clawWait(SETTLE) then
+            return nil
+        end
+        return (motorPos() - before) * FLAT
+    end
+    local function calibrate()
+        CS.status = "Kalibrasi: tekan D..."
+        local dR = measure(Enum.KeyCode.D)
+        if not dR then
+            return false, "Kalibrasi batal"
+        end
+        key(Enum.KeyCode.A, true); clawWait(CALIB_PRESS); key(Enum.KeyCode.A, false); clawWait(SETTLE)
+        CS.status = "Kalibrasi: tekan W..."
+        local dU = measure(Enum.KeyCode.W)
+        if not dU then
+            return false, "Kalibrasi batal"
+        end
+        key(Enum.KeyCode.S, true); clawWait(CALIB_PRESS); key(Enum.KeyCode.S, false); clawWait(SETTLE)
+        if dR.Magnitude < 0.05 or dU.Magnitude < 0.05 then
+            return false, "Capit tidak bergerak. Sudah masuk mode mesin capit? (atau capit mentok di pinggir)"
+        end
+        CS.calib = { right = dR.Unit, up = dU.Unit, speedR = dR.Magnitude / CALIB_PRESS, speedU = dU.Magnitude / CALIB_PRESS }
+        print(string.format("[Auto Claw] kalibrasi OK: D %.1f stud/dtk | W %.1f stud/dtk", CS.calib.speedR, CS.calib.speedU))
+        return true
+    end
+
+    local highlight = Instance.new("Highlight")
+    highlight.FillColor = Color3.fromRGB(80, 255, 120)
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = 0.4
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Enabled = false
+    highlight.Parent = gui
+
+    -- Sejajarkan capit di atas prize, per arah (kanan/kiri lalu atas/bawah)
+    local function errorAlong(targetPos, axis)
+        local mp = motorPos()
+        return mp and ((targetPos - mp) * FLAT):Dot(axis) or nil
+    end
+    local function alignAxis(getTarget, axis, speed, plusKey, minusKey, label)
+        local brake = math.max(CFG.clawTolerance, speed * 0.08)
+        local started = os.clock()
+        while CS.busy and ST.alive do
+            C.pauseGate()
+            local targetPos = getTarget()
+            local e = targetPos and errorAlong(targetPos, axis)
+            if not e then
+                releaseKeys()
+                return false
+            end
+            if math.abs(e) <= brake or os.clock() - started > ALIGN_TIMEOUT then
+                break
+            end
+            key(e > 0 and plusKey or minusKey, true)
+            key(e > 0 and minusKey or plusKey, false)
+            CS.status = string.format("Geser %s: selisih %.2f stud", label, e)
+            task.wait()
+        end
+        releaseKeys()
+        if not clawWait(SETTLE) then
+            return false
+        end
+        for _ = 1, MAX_TAPS do
+            local targetPos = getTarget()
+            local e = targetPos and errorAlong(targetPos, axis)
+            if not e then
+                return false
+            end
+            if math.abs(e) <= CFG.clawTolerance then
+                return true
+            end
+            local duration = math.clamp(math.abs(e) / speed * 0.8, 0.03, 0.4)
+            CS.status = string.format("Pas-kan %s: selisih %.2f stud", label, e)
+            local code = e > 0 and plusKey or minusKey
+            key(code, true)
+            local ok = clawWait(duration)
+            key(code, false)
+            if not ok or not clawWait(SETTLE) then
+                return false
+            end
+        end
+        local targetPos = getTarget()
+        local e = targetPos and errorAlong(targetPos, axis)
+        return e ~= nil and math.abs(e) <= CFG.clawTolerance * 2
+    end
+    local function alignTo(prize)
+        -- prize hilang (mesin refresh) -> pindah ke prize target terdekat yang baru
+        local function getTarget()
+            if not prize.Parent then
+                local fresh = findTargets()[1]
+                if not fresh then
+                    return nil
+                end
+                prize = fresh.prize
+                highlight.Adornee = prize
+            end
+            return positionOf(prize)
+        end
+        local c = CS.calib
+        return alignAxis(getTarget, c.right, c.speedR, Enum.KeyCode.D, Enum.KeyCode.A, "kanan/kiri")
+            and alignAxis(getTarget, c.up, c.speedU, Enum.KeyCode.W, Enum.KeyCode.S, "atas/bawah")
+            and alignAxis(getTarget, c.right, c.speedR, Enum.KeyCode.D, Enum.KeyCode.A, "kanan/kiri")
+    end
+
+    local function playOnce(doDrop)
+        if not motor() then
+            return false, "ClawMotor tidak ditemukan (" .. MACHINE .. ".ClawHousing.ClawMotor)"
+        end
+        if not CS.calib then
+            local ok, message = calibrate()
+            if not ok then
+                return false, message
+            end
+        end
+        local targets = findTargets()
+        local target = targets[1]
+        if not target then
+            return false, "Tidak ada prize '" .. CFG.clawTarget .. "' di mesin"
+        end
+        highlight.Adornee = target.prize
+        highlight.Enabled = true
+        if not alignTo(target.prize) then
+            releaseKeys()
+            return false, "Gagal sejajar (prize bergeser / capit mentok)"
+        end
+        if not doDrop then
+            return true, "Sudah pas di atas prize (tes, tidak drop)"
+        end
+        local remote = dropRemote()
+        if not remote then
+            return false, "Remote ClawMachine.Drop tidak ditemukan"
+        end
+        C.pauseGate()
+        CS.status = "DROP!"
+        remote:FireServer()
+        CS.plays += 1
+        local waited = 0
+        while waited < CFG.clawDropWait and ST.alive and CS.busy do
+            CS.status = string.format("Capit turun... %.0f dtk", CFG.clawDropWait - waited)
+            waited += task.wait(0.2)
+        end
+        highlight.Enabled = false
+        return true, string.format("Main #%d selesai", CS.plays)
+    end
+
+    -- Jalankan satu tugas di background
+    local function run(fn)
+        if CS.busy then
+            return
+        end
+        CS.busy = true
+        task.spawn(function()
+            local ok, err = pcall(fn)
+            releaseKeys()
+            if not ok then
+                CS.status = "Error: " .. tostring(err)
+            end
+            CS.busy, CS.auto = false, false
+        end)
+    end
+    local function clawStop()
+        CS.busy, CS.auto = false, false
+        releaseKeys()
+        highlight.Enabled = false
+    end
+    local function toggleAuto()
+        if CS.busy then
+            clawStop()
+            CS.status = "Berhenti"
+            return
+        end
+        CS.auto = true
+        local startPlays = CS.plays
+        run(function()
+            while CS.busy and ST.alive do
+                if CFG.clawMaxPlays > 0 and CS.plays - startPlays >= CFG.clawMaxPlays then
+                    CS.status = "Batas maks main tercapai"
+                    break
+                end
+                local ok, message = playOnce(true)
+                CS.status = message
+                if not ok or not clawWait(1) then
+                    break
+                end
+            end
+        end)
+    end
+
+    -- ---------- MENU ----------
+    UI.buildApp = "claw"
+    local page = UI.page("CLAW", 1)
+    UI.section(page, "AUTO CLAW")
+    UI.note(page, "Masuk MODE MESIN CAPIT dulu (W/A/S/D menggerakkan capit). Tombol: 5 = auto, F8 = refresh prize.", 30)
+    UI.note(page, "Prize target (nama di folder Prizes):", 18)
+    local targetBox = UI.textBox(page, "misal Prize_Mat_BriarVine")
+    targetBox.Text = tostring(CFG.clawTarget)
+    UI.connect(targetBox.FocusLost, function()
+        local text = targetBox.Text:match("^%s*(.-)%s*$")
+        if text ~= "" then
+            CFG.clawTarget = text
+            SET.save()
+        end
+        targetBox.Text = tostring(CFG.clawTarget)
+    end)
+    local prizeList
+    local lastSignature = nil
+    local function refreshPrizes(force)
+        local counts, order = {}, {}
+        local folder = prizesFolder()
+        for _, prize in ipairs(folder and folder:GetChildren() or {}) do
+            if not counts[prize.Name] then
+                table.insert(order, prize.Name)
+            end
+            counts[prize.Name] = (counts[prize.Name] or 0) + 1
+        end
+        table.sort(order)
+        local parts = { CFG.clawTarget }
+        for _, name in ipairs(order) do
+            table.insert(parts, name .. "=" .. counts[name])
+        end
+        local signature = table.concat(parts, "|")
+        if signature == lastSignature and not force then
+            return
+        end
+        lastSignature = signature
+        UI.clearList(prizeList)
+        if #order == 0 then
+            UI.listRow(prizeList, "Folder " .. MACHINE .. ".Prizes kosong / tidak ada", UI.COL.dim, {})
+        end
+        for index, name in ipairs(order) do
+            local selected = name == CFG.clawTarget
+            UI.listRow(prizeList, string.format("%s  (%d)", name, counts[name]), selected and UI.COL.green or UI.COL.text,
+                selected and {} or { { "PILIH", UI.COL.blue, function()
+                    CFG.clawTarget = name
+                    targetBox.Text = name
+                    SET.save()
+                    refreshPrizes(true)
+                end, 54 } }, index)
+        end
+    end
+    local function refreshNow()
+        refreshPrizes(true)
+        local target = findTargets()[1]
+        if target and not CS.busy then
+            highlight.Adornee = target.prize
+            highlight.Enabled = true
+        elseif not target then
+            highlight.Enabled = false
+        end
+    end
+    UI.buttonRow(page, {
+        { "REFRESH PRIZE (F8)", UI.COL.gray, function()
+            refreshNow()
+            CS.status = "Prize di-refresh"
+        end },
+    })
+    UI.toggle(page, function()
+        return "AUTO REFRESH PRIZE (tiap 1 dtk): " .. (CFG.clawAutoRefresh and "ON" or "OFF"),
+            CFG.clawAutoRefresh and UI.COL.green or UI.COL.gray
+    end, function()
+        CFG.clawAutoRefresh = not CFG.clawAutoRefresh
+    end)
+    prizeList = UI.list(page)
+    UI.field(page, "clawTolerance", "Toleransi pas (stud)")
+    UI.field(page, "clawDropWait", "Tunggu setelah drop (dtk)")
+    UI.field(page, "clawMaxPlays", "Maks main (0 = tanpa batas)")
+    UI.buttonRow(page, {
+        { "KALIBRASI", UI.COL.purple, function()
+            run(function()
+                local ok, message = calibrate()
+                CS.status = ok and "Kalibrasi OK (detail di F9)" or message
+            end)
+        end },
+        { "TES SEJAJAR", UI.COL.blue, function()
+            run(function()
+                local _, message = playOnce(false)
+                CS.status = message
+            end)
+        end },
+    })
+    local actionRow = UI.buttonRow(page, {
+        { "MAIN 1x", UI.COL.orange, function()
+            run(function()
+                local _, message = playOnce(true)
+                CS.status = message
+            end)
+        end },
+        { "AUTO: OFF", UI.COL.green, function()
+            toggleAuto()
+        end },
+    })
+    local clawInfo = UI.info(page, 56)
+    UI.buildApp = "hunt"
+    refreshPrizes(true)
+
+    UI.connect(UIS.InputBegan, function(input, processed)
+        if processed or UIS:GetFocusedTextBox() or UI.currentApp ~= "claw" then
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.Five then
+            toggleAuto()
+        elseif input.KeyCode == Enum.KeyCode.F8 then
+            refreshNow()
+            CS.status = "Prize di-refresh (F8)"
+        end
+    end)
+
+    task.spawn(function()
+        local nextRefresh = 0
+        while ST.alive do
+            if CFG.clawAutoRefresh and os.clock() >= nextRefresh and UI.currentApp == "claw" then
+                nextRefresh = os.clock() + 1
+                pcall(refreshNow)
+            end
+            if UI.currentTab == "CLAW" then
+                local mp = motorPos()
+                local target = findTargets()[1]
+                local detail = ""
+                if mp and target and CS.calib then
+                    local e = (target.pos - mp) * FLAT
+                    detail = string.format("\nSelisih: kanan %.2f | atas %.2f stud", e:Dot(CS.calib.right), e:Dot(CS.calib.up))
+                elseif not mp then
+                    detail = "\nClawMotor tidak ditemukan"
+                end
+                clawInfo.Text = string.format("Main %d | Kalibrasi %s\n%s%s", CS.plays, CS.calib and "OK" or "belum",
+                    CS.status, detail)
+                local autoOn = CS.busy and CS.auto
+                actionRow[2].Text = autoOn and "STOP AUTO" or "AUTO: OFF"
+                actionRow[2].BackgroundColor3 = autoOn and UI.COL.red or UI.COL.green
+            end
+            task.wait(0.25)
+        end
+        clawStop()
+    end)
+end
+setupClaw()
 
 -- ==========================================================
 -- START / STOP / MINIMIZE
