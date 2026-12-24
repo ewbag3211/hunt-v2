@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.9"
+local SCRIPT_VERSION = "2.1.10"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -189,7 +189,8 @@ local CFG = {
     mineDropWait = 3,
     mineAfterWait = 2,
     mineDoneDelay = 2.5,     -- AUTO MINING: tombol hilang sekian dtk berturut-turut setelah menambang = ore selesai
-    mineNotify = true,       -- AUTO MINING: kirim pesan Discord (webhook menu WEBHOOK) saat drop di PICK LIST muncul       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
+    mineNotify = true,
+    mineGold = true,         -- AUTO MINING: buru GOLD (Mat_GoldVeinedQuartz) di SELURUH WorldItems + kabari Discord       -- AUTO MINING: kirim pesan Discord (webhook menu WEBHOOK) saat drop di PICK LIST muncul       -- AUTO MINING: setelah "Stop Mining" hilang, tunggu sekian dtk (drop muncul) baru lanjut        -- AUTO MINING: setelah TP ke drop, tunggu sekian dtk (tombol ambil ditekan kalau muncul)        -- AUTO MINING: maks tahan W (hadap atas) menunggu tombol ambil (dtk)
     mineDropKey = "F",
     mineIgnorePlayers = "madzzen2022", -- AUTO MINING: pemain ini TIDAK dihitung saat cek "ada pemain dekat ore"
     mineScanDropRadius = 80, -- PICK LIST > SCAN DROP: radius dari karakter (stud)       -- AUTO MINING: tombol untuk menekan pilihan ambil drop
@@ -405,7 +406,7 @@ local SET = {
     TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
-        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
+        "treeLock", "treeAutoChop", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineGold", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
         "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
@@ -8878,10 +8879,22 @@ local function setupMining()
         end
         return set
     end
+    -- Cocok kalau nama MODEL drop atau nama PART MANA PUN di dalamnya sama dengan isi daftar
+    local function itemHasName(item, part, name)
+        if item.Name == name or part.Name == name then
+            return true
+        end
+        for _, child in ipairs(item:GetDescendants()) do
+            if child:IsA("BasePart") and child.Name == name then
+                return true
+            end
+        end
+        return false
+    end
     function MINE.rankOf(item, part)
         local off = offSet()
         for index, name in ipairs(splitList(CFG.minePickList)) do
-            if part.Name == name or item.Name == name then
+            if itemHasName(item, part, name) then
                 return not off[name] and index or nil
             end
         end
@@ -9200,11 +9213,124 @@ local function setupMining()
             end
         end
     end
+    -- ---------- PEMBURU GOLD (seluruh WorldItems) ----------
+    -- Gold = model / part bernama salah satu dari 3 nama asset ini:
+    local GOLD_NAMES = {
+        Mat_GoldVeinedQuartz = true,
+        Mat_GoldVeinedQuartz_GoldMesh = true,
+        Mat_GoldVeinedQuartz_QuartzMesh = true,
+    }
+    local goldTries = setmetatable({}, { __mode = "k" })    -- [item] = jumlah percobaan ambil
+    local goldNotified = setmetatable({}, { __mode = "k" }) -- [item] = sudah dikabari "muncul"
+    local function isGold(item)
+        if GOLD_NAMES[item.Name] then
+            return true
+        end
+        for _, child in ipairs(item:GetDescendants()) do
+            if child:IsA("BasePart") and GOLD_NAMES[child.Name] then
+                return true
+            end
+        end
+        return false
+    end
+    local function nearestSp(position)
+        local best, bestDistance = "?", math.huge
+        for _, entry in ipairs((MINE.scanOres())) do
+            local distance = (entry.position - position).Magnitude
+            if distance < bestDistance then
+                best, bestDistance = entry.name, distance
+            end
+        end
+        return best, bestDistance
+    end
+    local function goldCount()
+        local total = 0
+        for _, entry in ipairs(STO_BAG()) do
+            if entry.itemId == "Mat_GoldVeinedQuartz" then
+                total += entry.count
+            end
+        end
+        return total
+    end
+    local function notifyGold(title, item, part, extra, color)
+        if not (CFG.mineNotify and FARM.webhookNotify) then
+            return
+        end
+        local sp, distance = nearestSp(part.Position)
+        local total = goldCount()
+        FARM.webhookNotify(title, string.format("SP terdekat: **%s** (%.0f stud)\nPosisi: %.0f, %.0f, %.0f%s\nGold di tas: **%s**",
+            sp, distance, part.Position.X, part.Position.Y, part.Position.Z, extra or "",
+            total > 0 and tostring(total) or "? (belum dikenal)"), color)
+    end
+    -- Gold yang masih bisa dikejar (belum 3x gagal, tidak ada pemain lain di dekatnya), terdekat
+    local function findGold()
+        local _, root = C.get()
+        local best, bestPart, bestDistance = nil, nil, math.huge
+        for _, item in ipairs(worldItems()) do
+            if isGold(item) then
+                local part = dropPart(item)
+                if part then
+                    if not goldNotified[item] then
+                        goldNotified[item] = true
+                        notifyGold("🟡 GOLD muncul!", item, part, nil, 0xf1c40f)
+                    end
+                    if (goldTries[item] or 0) < 3 and not nearbyPlayer(part.Position) then
+                        local distance = root and (part.Position - root.Position).Magnitude or 0
+                        if distance < bestDistance then
+                            best, bestPart, bestDistance = item, part, distance
+                        end
+                    end
+                end
+            end
+        end
+        return best, bestPart
+    end
+    -- Kejar semua gold yang ada: TP -> tunggu [mineDropWait] (tekan tombol ambil kalau muncul)
+    function MINE.huntGold()
+        if not CFG.mineGold then
+            return
+        end
+        while MINE.running and ST.alive do
+            local item, part = findGold()
+            if not item then
+                return
+            end
+            goldTries[item] = (goldTries[item] or 0) + 1
+            MINE.status = string.format("GOLD! TP ke gold (coba %d/3)", goldTries[item])
+            tpTo(part.Position + Vector3.new(0, 3, 0))
+            local key = Enum.KeyCode[tostring(CFG.mineDropKey):upper()] or Enum.KeyCode.F
+            local untilTime, pressedKey = os.clock() + math.max(CFG.mineDropWait, 1), false
+            while item.Parent and MINE.running and ST.alive and os.clock() < untilTime do
+                C.pauseGate()
+                if not pressedKey and MINE.pickupChoice() then
+                    C.press(key)
+                    pressedKey = true
+                end
+                task.wait(0.2)
+            end
+            local taken = not item.Parent
+            if taken then
+                MINE.collected += 1
+            end
+            if taken or goldTries[item] >= 3 then
+                task.delay(1, function()
+                    notifyGold(taken and "✅ GOLD diambil" or "❌ GOLD gagal diambil (3x)", item, part, nil,
+                        taken and 0x2ecc71 or 0xe74c3c)
+                end)
+            end
+        end
+    end
+
     local function rest()
         local duration = CFG.mineRestMin + math.random() * math.max(CFG.mineRestMax - CFG.mineRestMin, 0)
         local untilTime = os.clock() + duration
+        local nextGold = 0
         while MINE.running and ST.alive and os.clock() < untilTime do
             C.pauseGate()
+            if CFG.mineGold and os.clock() >= nextGold then
+                nextGold = os.clock() + 1
+                MINE.huntGold() -- gold muncul saat recharge: langsung dikejar
+            end
             MINE.status = string.format("Recharge energi %.0f dtk (%dx mine, %d drop)", untilTime - os.clock(),
                 MINE.mined, MINE.collected)
             task.wait(0.3)
@@ -9340,7 +9466,9 @@ local function setupMining()
             elseif not root then
                 waitFor(1)
             else
-                local target = MINE.pickOre(results, root.Position)
+                MINE.huntGold() -- gold di mana pun didahulukan sebelum memilih chunk
+                _, root = C.get()
+                local target = root and MINE.pickOre(results, root.Position)
                 MINE.markAll(results, target and target.ore)
                 if not target then
                     MINE.status = string.format("Tidak ada ore kosong (%d total), scan ulang...", #results)
@@ -9801,7 +9929,14 @@ local function setupMining()
     end, function()
         CFG.minePickOnly = not CFG.minePickOnly
     end)
-    UI.note(page, "ON = diambil. Urutan = prioritas (atas diambil dulu). Nama = nama part drop di WorldItems.", 30)
+    UI.toggle(page, function()
+        return "BURU GOLD seluruh peta + kabari Discord: " .. (CFG.mineGold and "ON" or "OFF"),
+            CFG.mineGold and UI.COL.orange or UI.COL.gray
+    end, function()
+        CFG.mineGold = not CFG.mineGold
+    end)
+    UI.note(page, "GOLD = Mat_GoldVeinedQuartz / _GoldMesh / _QuartzMesh, dicek sebelum tiap chunk & tiap detik saat recharge.", 30)
+    UI.note(page, "ON = diambil. Urutan = prioritas (atas diambil dulu). Cocok dengan nama model ATAU part drop.", 30)
     local pickList = UI.list(page)
     local function savePick(list, off)
         local offNames = {}
