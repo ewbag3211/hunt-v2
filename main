@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.12"
+local SCRIPT_VERSION = "2.1.13"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -10750,6 +10750,8 @@ function UI.onTabShown(name)
         UI.refreshProfiles()
     elseif name == "PANEN" or name == "PATH" then
         FARM.refresh()
+    elseif name == "DROP" and DROP.refreshList then
+        DROP.refreshList() -- daftar bisa berubah setelah LOAD profil
     elseif name == "STORAGE" and FARM.storage and FARM.storage.refreshIds then
         FARM.storage.refreshIds() -- daftar id bisa berubah setelah LOAD profil
     elseif name == "ENCHANT" and TREE.refresh then
