@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.17"
+local SCRIPT_VERSION = "2.1.18"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -7715,6 +7715,8 @@ local function setupSmelting()
     -- Dropdown RECIPE (tambah recipe baru di daftar SMELT_RECIPES)
     local SMELT_RECIPES = {
         { label = "Iron Ingot - Scrap Metal", id = "Recipe_Smelt_IronIngot_ScrapMetal" },
+        { label = "Steel Ingot", id = "Recipe_Smelt_SteelIngot" },
+        { label = "Folded Steel", id = "Recipe_Smelt_FoldedSteel" },
     }
     local recipeButton, recipeList
     local function recipeLabel()
