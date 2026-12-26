@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.11"
+local SCRIPT_VERSION = "2.1.12"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -263,6 +263,8 @@ local CFG = {
     archerMode = false,   -- CLASS ARCHER (kalau true, warriorMode diabaikan)
     avoidPlayerMobs = true,
     collectMode = "main", -- "main" = drop utama saja, "all" = semua drop
+    huntDropList = "RustyGear,ScrapMetal,Book,Stocking", -- DROP LIST (kata kunci nama drop), pisah koma
+    huntDropOff = "",     -- DROP LIST: kata kunci yang dimatikan (tidak diambil)
     mpRestMode = "normal", -- "normal" = ke safe area | "dadakan" = habisi mob sekitar, istirahat di tempat
     hpRestMode = "normal", -- sama, untuk istirahat karena DARAH di bawah batas
 
@@ -408,7 +410,7 @@ local SET = {
         playerMargin = { min = 0 }, approachTime = { min = 0 }, mobNearPlayer = { min = 0 },
         dropWait = { min = 0 }, dropRadius = { min = 5 },
     },
-    TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "PAUSE_ON_PLAYER", "mpRestMode",
+    TOGGLES = { "singleTarget", "warriorMode", "archerMode", "avoidPlayerMobs", "collectMode", "huntDropList", "huntDropOff", "PAUSE_ON_PLAYER", "mpRestMode",
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeAutoChop", "clawTarget", "clawAutoRefresh", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineGold", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
@@ -2121,11 +2123,36 @@ function DROP.displayName(item, part)
     local name = part and part.Name or item.Name
     return (name:gsub("^Mat_", ""):gsub("Mesh$", ""))
 end
+-- DROP LIST (bisa diedit di tab DROP): kata kunci berurutan + yang dimatikan
+function DROP.list()
+    local list, off = {}, {}
+    for name in tostring(CFG.huntDropList or ""):gmatch("[^,]+") do
+        name = name:match("^%s*(.-)%s*$")
+        if name ~= "" then
+            table.insert(list, name)
+        end
+    end
+    for name in tostring(CFG.huntDropOff or ""):gmatch("[^,]+") do
+        off[name:match("^%s*(.-)%s*$")] = true
+    end
+    return list, off
+end
+local DROP_PALETTE = { Color3.fromRGB(120, 255, 120), Color3.fromRGB(255, 150, 60), Color3.fromRGB(200, 120, 255),
+    Color3.fromRGB(255, 120, 200), Color3.fromRGB(120, 200, 255) }
+function DROP.colorOf(keyword, index)
+    for _, watch in ipairs(CFG.WATCH_DROPS) do
+        if watch.keyword:lower() == keyword:lower() then
+            return watch.color, watch.label
+        end
+    end
+    return DROP_PALETTE[(index - 1) % #DROP_PALETTE + 1], keyword
+end
 function DROP.watchColor(item, part, displayName)
     local check = (displayName .. "|" .. item.Name .. "|" .. (part and part.Name or "")):lower():gsub("%s", "")
-    for _, watch in ipairs(CFG.WATCH_DROPS) do
-        if check:find(watch.keyword:lower():gsub("%s", ""), 1, true) then
-            return watch.color
+    local list, off = DROP.list()
+    for index, keyword in ipairs(list) do
+        if not off[keyword] and check:find(keyword:lower():gsub("%s", ""), 1, true) then
+            return (DROP.colorOf(keyword, index))
         end
     end
     return nil
@@ -4383,14 +4410,124 @@ do
     end)
     UI.field(page, "dropWait", "Batas ambil 1 drop (dtk)")
     UI.field(page, "dropRadius", "Radius ambil drop (stud)")
-    UI.section(page, "DROP UTAMA (selalu diambil & ditandai)")
-    for _, watch in ipairs(CFG.WATCH_DROPS) do
-        local label = UI.info(page, 24)
-        label.Text = watch.label
-        label.TextColor3 = watch.color -- warna sama dengan tanda di dunia
+    -- 1. DROP LIST: drop utama (ON = diambil & ditandai), kata kunci dicocokkan dengan nama drop
+    UI.section(page, "DROP LIST (ON = diambil & ditandai)")
+    UI.note(page, "Kata kunci = sebagian nama drop (huruf bebas). Drop di luar area (lebih dari "
+        .. CFG.AREA_DROP_MARGIN .. " stud dari garis) tidak diambil.", 30)
+    local listFrame = UI.list(page)
+    local function saveDrops(list, off)
+        CFG.huntDropList = table.concat(list, ",")
+        local offList = {}
+        for name in pairs(off) do
+            table.insert(offList, name)
+        end
+        CFG.huntDropOff = table.concat(offList, ",")
+        SET.save()
     end
-    UI.note(page, "Drop utama juga diambil sebelum cari target berikutnya. "
-        .. "Drop di luar area (lebih dari " .. CFG.AREA_DROP_MARGIN .. " stud dari garis) tidak diambil.", 44)
+    local function refreshDrops()
+        UI.clearList(listFrame)
+        local list, off = DROP.list()
+        if #list == 0 then
+            UI.listRow(listFrame, "DROP LIST kosong (tambah dari INVENTORY / manual)", UI.COL.dim, {})
+        end
+        for index, keyword in ipairs(list) do
+            local on = not off[keyword]
+            local color, label = DROP.colorOf(keyword, index)
+            UI.listRow(listFrame, label, on and color or UI.COL.dim, {
+                { on and "ON" or "OFF", on and UI.COL.green or UI.COL.gray, function()
+                    off[keyword] = on or nil
+                    saveDrops(list, off)
+                    refreshDrops()
+                end, 40 },
+                { "X", UI.COL.red, function()
+                    table.remove(list, index)
+                    off[keyword] = nil
+                    saveDrops(list, off)
+                    refreshDrops()
+                end, 26 },
+            }, index)
+        end
+    end
+    DROP.refreshList = refreshDrops
+    local function addDrop(keyword)
+        keyword = tostring(keyword or ""):match("^%s*(.-)%s*$")
+        if keyword == "" or keyword:find(",") then
+            setStatus("Isi kata kunci drop dulu (tanpa koma)")
+            return false
+        end
+        local list, off = DROP.list()
+        for _, existing in ipairs(list) do
+            if existing:lower() == keyword:lower() then
+                setStatus(keyword .. " sudah ada di DROP LIST")
+                return false
+            end
+        end
+        table.insert(list, keyword)
+        saveDrops(list, off)
+        refreshDrops()
+        setStatus(keyword .. " masuk DROP LIST")
+        return true
+    end
+    local addBox = UI.textBox(page, "tambah manual: kata kunci, misal Hematite")
+    UI.button(page, "+ TAMBAH KE DROP LIST", UI.COL.green, function()
+        if addDrop(addBox.Text) then
+            addBox.Text = ""
+        end
+    end)
+    refreshDrops()
+
+    -- 2. INVENTORY: scan isi tas (semua kategori) -> + masukkan ke DROP LIST
+    UI.section(page, "INVENTORY (scan tas > tambah ke DROP LIST)")
+    UI.note(page, "Buka tas sekali dulu. Nama item dikenali setelah pernah pindah tas <> chest (lihat STORAGE).", 30)
+    local invFrame
+    UI.button(page, "SCAN INVENTORY", UI.COL.purple, function()
+        UI.clearList(invFrame)
+        local storage = FARM.storage
+        if not (storage and storage.readBag) then
+            UI.listRow(invFrame, "Modul STORAGE belum siap", UI.COL.dim, {})
+            return
+        end
+        local totals, order, unknown = {}, {}, 0
+        for _, category in ipairs({ "Material", "Consumable", "Equipment", "Decoration", "Quest", "Creature" }) do
+            for _, entry in ipairs(storage.readBag(category)) do
+                if entry.itemId then
+                    if not totals[entry.itemId] then
+                        totals[entry.itemId] = { count = 0, slots = 0, category = category }
+                        table.insert(order, entry.itemId)
+                    end
+                    totals[entry.itemId].count += entry.count
+                    totals[entry.itemId].slots += 1
+                else
+                    unknown += 1
+                end
+            end
+        end
+        table.sort(order)
+        local list = DROP.list()
+        local inList = {}
+        for _, keyword in ipairs(list) do
+            inList[keyword:lower()] = true
+        end
+        for index, itemId in ipairs(order) do
+            local info = totals[itemId]
+            local keyword = itemId:gsub("^%a+_", "", 1) -- Mat_Hematite -> Hematite
+            local listed = inList[keyword:lower()] or inList[itemId:lower()]
+            UI.listRow(invFrame, string.format("%s x%d (%s)", itemId, info.count, info.category),
+                listed and UI.COL.green or UI.COL.text, listed and {} or {
+                    { "+", UI.COL.green, function()
+                        addDrop(keyword)
+                    end, 30 },
+                }, index)
+        end
+        if #order == 0 then
+            UI.listRow(invFrame, "Belum ada item yang dikenali di tas", UI.COL.dim, {})
+        end
+        if unknown > 0 then
+            UI.listRow(invFrame, string.format("%d slot belum dikenal namanya", unknown), UI.COL.dim, {}, 999)
+        end
+        setStatus(string.format("SCAN INVENTORY: %d jenis item dikenali, %d slot belum dikenal", #order, unknown))
+    end)
+    invFrame = UI.list(page)
 end
 
 -- ==========================================================
