@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.16"
+local SCRIPT_VERSION = "2.1.17"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -7712,7 +7712,40 @@ local function setupSmelting()
         return box
     end
     SM.idBox = textSetting("smeltId", "ID smelter, misal 22", "ID smelter:")
-    textSetting("smeltRecipe", "recipe, misal Recipe_Smelt_IronIngot_ScrapMetal", "Recipe:")
+    -- Dropdown RECIPE (tambah recipe baru di daftar SMELT_RECIPES)
+    local SMELT_RECIPES = {
+        { label = "Iron Ingot - Scrap Metal", id = "Recipe_Smelt_IronIngot_ScrapMetal" },
+    }
+    local recipeButton, recipeList
+    local function recipeLabel()
+        for _, recipe in ipairs(SMELT_RECIPES) do
+            if recipe.id == CFG.smeltRecipe then
+                return recipe.label
+            end
+        end
+        return tostring(CFG.smeltRecipe)
+    end
+    local function refreshRecipe()
+        recipeButton.Text = "RECIPE: " .. recipeLabel() .. (recipeList.Visible and "  ^" or "  v")
+    end
+    recipeButton = UI.button(page, "", UI.COL.blue, function()
+        recipeList.Visible = not recipeList.Visible
+        refreshRecipe()
+    end)
+    recipeList = UI.list(page)
+    recipeList.Visible = false
+    for index, recipe in ipairs(SMELT_RECIPES) do
+        UI.listRow(recipeList, recipe.label, UI.COL.text, {
+            { "PILIH", UI.COL.blue, function()
+                CFG.smeltRecipe = recipe.id
+                SET.save()
+                recipeList.Visible = false
+                refreshRecipe()
+                SM.status = "Recipe: " .. recipe.label
+            end, 54 },
+        }, index)
+    end
+    refreshRecipe()
     UI.field(page, "smeltFirstSlot", "Slot pertama")
     UI.field(page, "smeltSlots", "Jumlah slot")
     UI.field(page, "smeltGap", "Jeda per slot (dtk)")
