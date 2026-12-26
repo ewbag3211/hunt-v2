@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.13"
+local SCRIPT_VERSION = "2.1.14"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -4480,52 +4480,75 @@ do
     UI.section(page, "INVENTORY (scan tas > tambah ke DROP LIST)")
     UI.note(page, "Buka tas sekali dulu. Nama item dikenali setelah pernah pindah tas <> chest (lihat STORAGE).", 30)
     local invFrame
-    UI.button(page, "SCAN INVENTORY", UI.COL.purple, function()
+    -- Nama aset dari ikon (untuk slot yang namanya belum dikenal), di-cache
+    local assetNames = {}
+    local function assetName(icon)
+        local id = icon and tostring(icon):match("(%d+)")
+        if not id then
+            return nil
+        end
+        if assetNames[id] == nil then
+            local ok, info = pcall(function()
+                return game:GetService("MarketplaceService"):GetProductInfo(tonumber(id), Enum.InfoType.Asset)
+            end)
+            assetNames[id] = ok and info and info.Name or false
+        end
+        return assetNames[id] or nil
+    end
+    local function scanInventory()
         UI.clearList(invFrame)
         local storage = FARM.storage
         if not (storage and storage.readBag) then
             UI.listRow(invFrame, "Modul STORAGE belum siap", UI.COL.dim, {})
             return
         end
-        local totals, order, unknown = {}, {}, 0
+        local groups, order, slots = {}, {}, 0
         for _, category in ipairs({ "Material", "Consumable", "Equipment", "Decoration", "Quest", "Creature" }) do
             for _, entry in ipairs(storage.readBag(category)) do
-                if entry.itemId then
-                    if not totals[entry.itemId] then
-                        totals[entry.itemId] = { count = 0, slots = 0, category = category }
-                        table.insert(order, entry.itemId)
-                    end
-                    totals[entry.itemId].count += entry.count
-                    totals[entry.itemId].slots += 1
-                else
-                    unknown += 1
+                slots += 1
+                local key = entry.itemId or ("icon:" .. tostring(entry.icon))
+                if not groups[key] then
+                    groups[key] = { itemId = entry.itemId, icon = entry.icon, count = 0, slots = 0, category = category }
+                    table.insert(order, key)
                 end
+                groups[key].count += entry.count
+                groups[key].slots += 1
             end
         end
-        table.sort(order)
         local list = DROP.list()
         local inList = {}
         for _, keyword in ipairs(list) do
             inList[keyword:lower()] = true
         end
-        for index, itemId in ipairs(order) do
-            local info = totals[itemId]
-            local keyword = itemId:gsub("^%a+_", "", 1) -- Mat_Hematite -> Hematite
-            local listed = inList[keyword:lower()] or inList[itemId:lower()]
-            UI.listRow(invFrame, string.format("%s x%d (%s)", itemId, info.count, info.category),
-                listed and UI.COL.green or UI.COL.text, listed and {} or {
+        local shown, hidden = 0, 0
+        for _, key in ipairs(order) do
+            local group = groups[key]
+            local name = group.itemId or assetName(group.icon)
+            local keyword = name and (name:gsub("^%a+_", "", 1):gsub("_?[Ii]con$", "")) or nil
+            local listed = keyword and (inList[keyword:lower()] or (group.itemId and inList[group.itemId:lower()]))
+            if listed then
+                hidden += 1 -- sudah di DROP LIST: tidak ditampilkan
+            else
+                shown += 1
+                local label = group.itemId and string.format("%s x%d (%s)", group.itemId, group.count, group.category)
+                    or string.format("? %s x%d (%s, nama dari ikon)", name or "tanpa nama", group.count, group.category)
+                UI.listRow(invFrame, label, group.itemId and UI.COL.text or UI.COL.dim, keyword and {
                     { "+", UI.COL.green, function()
-                        addDrop(keyword)
+                        if addDrop(keyword) then
+                            scanInventory() -- baris yang ditambah langsung hilang
+                        end
                     end, 30 },
-                }, index)
+                } or {}, shown)
+            end
         end
-        if #order == 0 then
-            UI.listRow(invFrame, "Belum ada item yang dikenali di tas", UI.COL.dim, {})
+        if shown == 0 then
+            UI.listRow(invFrame, slots == 0 and "Tas kosong / belum terbaca (buka tas sekali)"
+                or "Semua item di tas sudah ada di DROP LIST", UI.COL.dim, {})
         end
-        if unknown > 0 then
-            UI.listRow(invFrame, string.format("%d slot belum dikenal namanya", unknown), UI.COL.dim, {}, 999)
-        end
-        setStatus(string.format("SCAN INVENTORY: %d jenis item dikenali, %d slot belum dikenal", #order, unknown))
+        setStatus(string.format("SCAN INVENTORY: %d slot, %d jenis tampil, %d sudah di DROP LIST", slots, shown, hidden))
+    end
+    UI.button(page, "SCAN INVENTORY", UI.COL.purple, function()
+        task.spawn(scanInventory) -- nama aset diambil dari Roblox (bisa sebentar)
     end)
     invFrame = UI.list(page)
 end
@@ -6974,7 +6997,10 @@ local function setupStorage()
                 local icon = slotIcon(frame)
                 local stack = frame:FindFirstChild("StackCount", true)
                 local count = stack and stack.Visible ~= false and tonumber((stack.Text or ""):match("%d+"))
-                -- Slot TERISI = ada angka StackCount (berat / Weight diabaikan)
+                -- Slot TERISI = ada angka StackCount ATAU ada ikon item (Equipment / pet tidak punya StackCount)
+                if not count and icon then
+                    count = 1
+                end
                 if count and count > 0 then
                     local known = STO.bagKnown[tostring(category) .. ":" .. number]
                     table.insert(result, {
