@@ -1,7 +1,7 @@
 -- ==========================================================
 -- AUTO HUNT V2  (versi: lihat SCRIPT_VERSION di bawah, tampil di judul window)
 -- ==========================================================
-local SCRIPT_VERSION = "2.1.14"
+local SCRIPT_VERSION = "2.1.15"
 -- Dasar: Auto Hunt Lite (CLASS HOUND / WARRIOR, MODE SINGLE / MULTI, MOB LIST + prioritas,
 --        drop, deteksi pemain, whitelist). Logika berburunya sama.
 -- Baru di V2:
@@ -310,6 +310,11 @@ local CFG = {
     webhookEvery = 2,        -- WEBHOOK: tiap ... menit
     storageAutoCheck = true, -- STORAGE: cek isi semua chest otomatis saat script dimuat   -- menu yang langsung terbuka saat script dimuat (SAVE > DEFAULT MENU)
     storageDropCount = 5,  -- STORAGE > DROP: berapa tumpukan 99 yang di-drop
+    smeltId = "22",          -- SMELTING: ID smelter (kemungkinan SlotId mesin di plot)
+    smeltRecipe = "Recipe_Smelt_IronIngot_ScrapMetal", -- SMELTING: recipe
+    smeltFirstSlot = 1,      -- SMELTING: slot pertama
+    smeltSlots = 8,          -- SMELTING: jumlah slot
+    smeltGap = 1,            -- SMELTING: jeda per slot (dtk)
     storageCap = 20,       -- STORAGE: kapasitas slot per chest (Capacity: x/20)
     prodAutoCollect = false, -- PRODUKSI: ambil hasil otomatis (RequestCollect) tiap prodCollectEvery detik
     prodCollectEvery = 20,   -- PRODUKSI: jeda antar putaran collect (detik)
@@ -397,7 +402,7 @@ local SET = {
         buffHold = { min = 0.1 }, buffInterval = { min = 5 }, preBuff = { min = 0 }, aggroRadius = { min = 0 },
         archerRange = { min = 5 }, archerSkillHold = { min = 0.5 }, archerTimeout = { min = 10 }, archerRetreatMax = { min = 1 }, archerComboGap = { min = 0 }, archerLoopDelay = { min = 0 },
         houndLvWhirlwind = { min = 1, max = 999 }, gfxFps = { min = 0, max = 360 },
-        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, clawTolerance = { min = 0.05, max = 5 }, clawDropWait = { min = 1, max = 60 }, clawMaxPlays = { min = 0, max = 9999 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineDoneDelay = { min = 0.5, max = 15 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
+        treeClickCount = { min = 1, max = 1000 }, treeClickDelay = { min = 0.1 }, treePlayerRadius = { min = 1 }, treeNearDist = { min = 0 }, treeChopCheck = { min = 0.1, max = 5 }, storageFrom = { min = 0, max = 999 }, storageTo = { min = 0, max = 999 }, storageGap = { min = 0.2 }, smeltFirstSlot = { min = 0, max = 99 }, smeltSlots = { min = 1, max = 50 }, smeltGap = { min = 0.2, max = 10 }, clawTolerance = { min = 0.05, max = 5 }, clawDropWait = { min = 1, max = 60 }, clawMaxPlays = { min = 0, max = 9999 }, mineCircleRadius = { min = 3, max = 100 }, mineDropRadius = { min = 5, max = 200 }, mineRestMin = { min = 0 }, mineDownTime = { min = 0, max = 30 }, mineDropWait = { min = 0, max = 30 }, mineDoneDelay = { min = 0.5, max = 15 }, mineAfterWait = { min = 0, max = 30 }, mineScanDropRadius = { min = 5, max = 2000 }, mineDropWalk = { min = 0.5, max = 20 }, mineCircleLaps = { min = 0, max = 20 }, mineHeight = { min = -50, max = 50 }, mineDropHeight = { min = -50, max = 50 }, minePlayerRadius = { min = 0 }, mineOreTimeout = { min = 5 }, mineRestMax = { min = 0 }, farmStoreMin = { min = 1, max = 200 }, storageDropCount = { min = 1, max = 200 }, webhookEvery = { min = 0.5, max = 1440 }, storageEvery = { min = 0.5 }, storageDepFrom = { min = 0, max = 999 }, storageDepCount = { min = 1, max = 200 }, storageDepQty = { min = 1, max = 9999 }, storageCap = { min = 1, max = 200 }, treeDropQty = { min = 1, max = 9999 }, treeDropFrom = { min = 0, max = 999 }, treeDropTo = { min = 0, max = 999 }, treeDropGap = { min = 0.3 }, respawnWait = { min = 0 }, respawnQWait = { min = 0 }, archerLvKeenEye = { min = 1, max = 999 }, archerLvCamo = { min = 1, max = 999 }, archerLvAim = { min = 1, max = 999 }, avoidWalk = { min = 0 },
         areaMinMobs = { min = 0 }, areaMinStay = { min = 0 }, areaCooldown = { min = 0 },
         areaRadius = { min = 20 }, restHp = { min = 0, max = 99 }, restFull = { min = 1, max = 100 },
         restMin = { min = 0 }, restMax = { min = 5 }, restEvery = { min = 0 },
@@ -414,7 +419,7 @@ local SET = {
         "farmRotate", "farmScanEach", "farmPlantAfter", "farmSeed", "farmAutoCollect", "farmLockCam", "farmJumpAfter", "farmAutoStore", "hpRestMode", "archerBuffEvery", "archerRemote", "houndRemote", "autoRespawn", "walkMoveTo", "walkMove", "sprint",
         "gfxEffects", "gfxShadows", "gfxPlain", "gfx3dOff", "gfxTerrain", "gfxNoAnim", "gfxHidePets", "gfxWeather", "hideOthersTreeFarm",
         "treeLock", "treeAutoChop", "clawTarget", "clawAutoRefresh", "mineCircle", "minePickOnly", "minePickList", "minePickOff", "mineScanTp", "mineShowOres", "mineGold", "mineChunkList", "mineChunkOff", "mineNotify", "mineDropKey", "mineIgnorePlayers", "mineSkipSP", "mineLowTypes", "treeTpPlayer", "treeDropItem", "treeDropCategory", "treeDropRepeat",
-        "defaultApp", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
+        "defaultApp", "smeltId", "smeltRecipe", "webhookUrl", "webhookBag", "webhookStorage", "webhookAuto", "storageAutoCheck", "storageIds", "storageSel", "storageItem", "storageCategory", "storageAuto",
         "prodAuto", "prodMachineId", "prodRecipe", "prodAutoCollect", "prodCollectFirst" },
 }
 function SET.valid(key, value)
@@ -7539,6 +7544,176 @@ local function setupStorage()
     end)
 end
 setupStorage()
+
+-- ==========================================================
+-- AUTO FARM > SMELTING
+--   Remotes.Smelter.RequestStart(smelterId, slot, recipe)
+--   Remotes.Smelter.RequestCollect(smelterId, slot)
+-- smelterId (mis. "22") = kemungkinan SlotId mesin smelter di plot (cek lewat SCAN SMELTER)
+-- ==========================================================
+local function setupSmelting()
+    local SM = { status = "Siap", busy = false }
+    local function remote(name)
+        local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local folder = remotes and remotes:FindFirstChild("Smelter")
+        return folder and folder:FindFirstChild(name)
+    end
+    local function fire(name, ...)
+        local event = remote(name)
+        if not event then
+            SM.status = "Remote Smelter." .. name .. " tidak ditemukan"
+            return false
+        end
+        C.pauseGate()
+        local args = { ... }
+        local ok, err = pcall(function()
+            event:FireServer(table.unpack(args))
+        end)
+        if not ok then
+            SM.status = "Gagal " .. name .. ": " .. tostring(err)
+        end
+        return ok
+    end
+    local function smeltSlot(slot)
+        if fire("RequestStart", tostring(CFG.smeltId), slot, tostring(CFG.smeltRecipe)) then
+            SM.status = string.format("SMELT slot %d (%s)", slot, tostring(CFG.smeltRecipe))
+        end
+    end
+    local function collectSlot(slot)
+        if fire("RequestCollect", tostring(CFG.smeltId), slot) then
+            SM.status = string.format("COLLECT slot %d", slot)
+        end
+    end
+    local function allSlots(fn, label)
+        if SM.busy then
+            return
+        end
+        SM.busy = true
+        task.spawn(function()
+            local first = math.floor(CFG.smeltFirstSlot)
+            for slot = first, first + math.floor(CFG.smeltSlots) - 1 do
+                if not ST.alive then
+                    break
+                end
+                fn(slot)
+                task.wait(math.max(CFG.smeltGap, 0.2))
+            end
+            SM.status = string.format("%s semua slot selesai | %s", label, os.date("%H:%M:%S"))
+            SM.busy = false
+        end)
+    end
+
+    -- SCAN SMELTER: barang di PlacedItems plot milikmu yang namanya mirip smelter / furnace / forge
+    local scanFrame
+    local function scanSmelter()
+        UI.clearList(scanFrame)
+        local plots = workspace:FindFirstChild("Plots")
+        local lines = { "[Auto Hunt V2] SCAN SMELTER:" }
+        local found = 0
+        for _, plotModel in ipairs(plots and plots:GetChildren() or {}) do
+            local placed = plotModel:FindFirstChild("PlacedItems")
+            for _, item in ipairs(placed and placed:GetChildren() or {}) do
+                local lower = item.Name:lower()
+                local mine = tostring(item:GetAttribute("OwnerId")) == tostring(player.UserId)
+                if mine and (lower:find("smelt") or lower:find("furnace") or lower:find("forge") or lower:find("kiln")) then
+                    found += 1
+                    local slotId = item:GetAttribute("SlotId")
+                    local attrs = {}
+                    for name, value in pairs(item:GetAttributes()) do
+                        table.insert(attrs, name .. "=" .. tostring(value))
+                    end
+                    table.sort(attrs)
+                    table.insert(lines, string.format("  %s | %s", item:GetFullName(), table.concat(attrs, ", ")))
+                    UI.listRow(scanFrame, string.format("%s | SlotId %s", item.Name, tostring(slotId)),
+                        tostring(slotId) == tostring(CFG.smeltId) and UI.COL.green or UI.COL.text, slotId and {
+                            { "PAKAI", UI.COL.blue, function()
+                                CFG.smeltId = tostring(slotId)
+                                SET.save()
+                                if SM.idBox then
+                                    SM.idBox.Text = CFG.smeltId
+                                end
+                                scanSmelter()
+                            end, 54 },
+                        } or {}, found)
+                end
+            end
+        end
+        if found == 0 then
+            UI.listRow(scanFrame, "Tidak ketemu (nama beda?). Coba SCAN SEMUA WORKSPACE di tab STORAGE", UI.COL.dim, {})
+        end
+        print(table.concat(lines, "\n"))
+        SM.status = string.format("SCAN SMELTER: %d mesin ditemukan (detail F9)", found)
+    end
+
+    -- ---------- MENU ----------
+    UI.buildApp = "farm"
+    local page = UI.page("SMELTING", 7)
+    UI.section(page, "SMELTER")
+    UI.button(page, "SCAN SMELTER (cari ID di plot-mu)", UI.COL.purple, function()
+        scanSmelter()
+    end)
+    scanFrame = UI.list(page)
+    local function textSetting(key, placeholder, label)
+        UI.note(page, label, 18)
+        local box = UI.textBox(page, placeholder)
+        box.Text = tostring(CFG[key])
+        UI.connect(box.FocusLost, function()
+            local value = box.Text:match("^%s*(.-)%s*$")
+            if value ~= "" then
+                CFG[key] = value
+                SET.save()
+            end
+            box.Text = tostring(CFG[key])
+        end)
+        return box
+    end
+    SM.idBox = textSetting("smeltId", "ID smelter, misal 22", "ID smelter:")
+    textSetting("smeltRecipe", "recipe, misal Recipe_Smelt_IronIngot_ScrapMetal", "Recipe:")
+    UI.field(page, "smeltFirstSlot", "Slot pertama")
+    UI.field(page, "smeltSlots", "Jumlah slot")
+    UI.field(page, "smeltGap", "Jeda per slot (dtk)")
+
+    UI.section(page, "SEMUA SLOT")
+    UI.buttonRow(page, {
+        { "SMELT SEMUA", UI.COL.orange, function()
+            allSlots(smeltSlot, "SMELT")
+        end },
+        { "COLLECT SEMUA", UI.COL.green, function()
+            allSlots(collectSlot, "COLLECT")
+        end },
+    })
+    SM.info = UI.info(page, 26)
+
+    UI.section(page, "PER SLOT (untuk coba)")
+    local slotFrame = UI.list(page)
+    local function refreshSlots()
+        UI.clearList(slotFrame)
+        local first = math.floor(CFG.smeltFirstSlot)
+        for slot = first, first + math.floor(CFG.smeltSlots) - 1 do
+            UI.listRow(slotFrame, "Slot " .. slot, UI.COL.text, {
+                { "SMELT", UI.COL.orange, function()
+                    smeltSlot(slot)
+                end, 56 },
+                { "COLLECT", UI.COL.green, function()
+                    collectSlot(slot)
+                end, 64 },
+            }, slot)
+        end
+    end
+    refreshSlots()
+    UI.button(page, "PERBARUI DAFTAR SLOT", UI.COL.gray, refreshSlots)
+    UI.buildApp = "hunt"
+
+    task.spawn(function()
+        while ST.alive do
+            if UI.currentTab == "SMELTING" and SM.info then
+                SM.info.Text = SM.status
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+setupSmelting()
 
 -- ==========================================================
 -- WEBHOOK DISCORD: SATU pesan yang terus DIEDIT (bukan pesan baru tiap update)
